@@ -304,62 +304,80 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
           line = 3.5, cex = 0.7)
 }
 
-legend_groups <- function(ann) {
-    present <- names(country_colors)[names(country_colors) %in% ann$country]
-    split(present, ceiling(seq_along(present) / 60L))
-}
+plot_combined_legend_panel <- function(ann, labelled) {
+    present <- names(country_colors)[names(country_colors) %in% unique(ann$country)]
+    if (!'Unknown' %in% present && any(ann$country == 'Unknown'))
+        present <- c(present, 'Unknown')
+    n_country <- length(present)
+    n_cols <- if (n_country <= 18L) 1L else if (n_country <= 36L) 2L else if (n_country <= 60L) 3L else 4L
+    n_rows <- max(1L, ceiling(n_country / n_cols))
 
-plot_legend_panel <- function(group, k, total) {
-    par(mar = c(2, 2, 3, 2), xpd = FALSE)
+    par(mar = c(0.8, 1.2, 1.4, 1.2), xpd = NA)
     plot.new(); plot.window(xlim = c(0, 1), ylim = c(0, 1))
-    title(main = paste0('Annotation legend', if (total > 1L) paste0(' (', k, '/', total, ')') else ''))
-    legend(0.02, 0.98, legend = names(clinical_colors), fill = clinical_colors,
-           border = NA, title = 'Clinical', bty = 'n', cex = 0.9)
-    legend(0.54, 0.98, legend = names(agreement_colors), fill = agreement_colors,
-           border = NA, title = 'GTDB / NCBI species', bty = 'n', cex = 0.9)
-    for (j in seq_along(group)) {
-        column <- (j-1L) %/% 20L
-        row <- (j-1L) %% 20L
-        x <- 0.02 + column * 0.33
-        y <- 0.80 - row * 0.037
-        rect(x, y - 0.009, x + 0.014, y + 0.009, col = country_colors[group[j]], border = NA)
-        text(x + 0.02, y, group[j], adj = c(0, 0.5), cex = 0.76)
+    title(main = 'Annotation legend', cex.main = if (labelled) 1.2 else 1.1, line = 0.3)
+
+    legend_cex <- if (labelled) 0.85 else 0.75
+    legend(0.02, 0.95, legend = names(clinical_colors), fill = clinical_colors,
+           border = NA, title = 'Clinical', bty = 'n', cex = legend_cex,
+           x.intersp = 0.7, y.intersp = 0.9)
+    legend(0.52, 0.95, legend = names(agreement_colors), fill = agreement_colors,
+           border = NA, title = 'GTDB / NCBI species', bty = 'n', cex = legend_cex,
+           x.intersp = 0.7, y.intersp = 0.9)
+
+    text(0.02, 0.72, 'Country', adj = c(0, 0.5), font = 2, cex = if (labelled) 1 else 0.95)
+
+    if (n_country > 0L) {
+        x0 <- 0.02
+        x1 <- 0.98
+        y_top <- 0.66
+        y_bottom <- 0.06
+        col_width <- (x1 - x0) / n_cols
+        row_step <- (y_top - y_bottom) / max(n_rows, 1L)
+        text_cex <- min(if (labelled) 0.82 else 0.72,
+                        max(0.42, row_step / 0.030))
+        box_half_h <- min(0.012, row_step * 0.28)
+        box_w <- min(0.012, col_width * 0.06)
+
+        for (j in seq_along(present)) {
+            col_idx <- (j - 1L) %/% n_rows
+            row_idx <- (j - 1L) %% n_rows
+            x <- x0 + col_idx * col_width
+            y <- y_top - (row_idx + 0.5) * row_step
+            rect(x, y - box_half_h, x + box_w, y + box_half_h,
+                 col = country_colors[present[j]], border = NA)
+            text(x + box_w + col_width * 0.03, y, present[j],
+                 adj = c(0, 0.5), cex = text_cex)
+        }
     }
-    text(0.02, 0.86, 'Country', adj = 0, font = 2, cex = 1)
 }
 
 plot_annotated <- function(tree, ann, prefix, title_text, labelled) {
     n <- length(tree$tip.label)
-    height <- if (labelled) max(8, n * 0.19 + 3) else max(12, min(55, n * 0.018 + 3))
-    width <- if (labelled) 16 else 12
-    groups <- legend_groups(ann)
-    # Close each device even if a plotting error occurs.
-    grDevices::pdf(paste0(prefix, '.pdf'), width = width, height = height,
-                   useDingbats = FALSE, onefile = TRUE)
-    tryCatch({
-        plot_tree_panel(tree, ann, title_text, labelled)
-        for (k in seq_along(groups)) plot_legend_panel(groups[[k]], k, length(groups))
-    }, finally = grDevices::dev.off())
+    tree_height <- if (labelled) max(8, n * 0.19 + 3) else max(12, min(55, n * 0.018 + 3))
+    legend_height <- if (labelled) 4.8 else 7.0
+    total_height <- tree_height + legend_height
+    width <- if (labelled) 16 else 13
 
-    # A PNG stores one page, so export the tree and the legend(s) separately.
-    # Use Cairo on headless Linux where available; cap the tallest bitmap.
-    dpi <- min(300, floor(16000 / max(width, height)))
+    draw_full_page <- function() {
+        layout(matrix(c(1, 2), nrow = 2, byrow = TRUE),
+               heights = c(tree_height, legend_height))
+        plot_tree_panel(tree, ann, title_text, labelled)
+        plot_combined_legend_panel(ann, labelled)
+    }
+
+    grDevices::pdf(paste0(prefix, '.pdf'), width = width, height = total_height,
+                   useDingbats = FALSE, onefile = TRUE)
+    tryCatch(draw_full_page(), finally = grDevices::dev.off())
+
+    dpi <- min(300, floor(16000 / max(width, total_height)))
     open_png <- function(path, w, h, res) {
         opts <- list(filename = path, width = w, height = h, units = 'in',
                      res = res, bg = 'white')
         if (capabilities('cairo')) opts$type <- 'cairo'
         do.call(grDevices::png, opts)
     }
-    open_png(paste0(prefix, '.png'), width, height, dpi)
-    tryCatch(plot_tree_panel(tree, ann, title_text, labelled),
-             finally = grDevices::dev.off())
-    for (k in seq_along(groups)) {
-        suffix <- if (length(groups) == 1L) '_legend.png' else sprintf('_legend_%02d.png', k)
-        open_png(paste0(prefix, suffix), 12, 10, 200)
-        tryCatch(plot_legend_panel(groups[[k]], k, length(groups)),
-                 finally = grDevices::dev.off())
-        info('Written: ', prefix, suffix)
-    }
+    open_png(paste0(prefix, '.png'), width, total_height, dpi)
+    tryCatch(draw_full_page(), finally = grDevices::dev.off())
 }
 
 annotate_tree <- function(path, kind) {
@@ -393,6 +411,7 @@ annotate_tree <- function(path, kind) {
                    labelled = identical(kind, 'representatives'))
     info('Written: ', prefix, '.pdf')
     info('Written: ', prefix, '.png')
+    info('Legend is embedded in the same PDF/PNG figure.')
     info('Written: ', prefix, '_metadata.tsv')
 }
 annotate_tree(rep_tree, 'representatives')
