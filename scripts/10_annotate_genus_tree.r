@@ -239,19 +239,14 @@ match_tips <- function(labels) {
     idx
 }
 
-plot_annotated <- function(tree, ann, path, title_text) {
+# Draw the same rectangular tree on PDF and PNG graphics devices.
+# Representative labels are always placed BEFORE the metadata tracks.
+plot_tree_panel <- function(tree, ann, title_text, labelled) {
     n <- length(tree$tip.label)
-    labelled <- n <= 100L
-    # A tall vector PDF stays zoomable for thousands of genomes.
-    height <- if (labelled) max(8, min(32, n * 0.19 + 3)) else max(12, min(55, n * 0.018 + 3))
-    grDevices::pdf(path, width = if (labelled) 15 else 12, height = height,
-                  useDingbats = FALSE, onefile = TRUE)
-    on.exit(grDevices::dev.off(), add = TRUE)
-    old <- par(mar = c(3, 1.5, 5, 1.5), xpd = NA)
-    on.exit(par(old), add = TRUE, after = FALSE)
+    par(mar = c(5.5, 1.5, 3, 1.5), xpd = NA)
     use_lengths <- !is.null(tree$edge.length)
     if (use_lengths && (any(!is.finite(tree$edge.length)) || any(tree$edge.length < 0)))
-        stop('Tree contains invalid branch lengths: ', path)
+        stop('Tree contains invalid branch lengths: ', title_text)
     depth <- if (use_lengths) max(ape::node.depth.edgelength(tree)) else max(ape::node.depth(tree, method = 2))
     if (!is.finite(depth) || depth <= 0) {
         use_lengths <- FALSE
@@ -259,61 +254,111 @@ plot_annotated <- function(tree, ann, path, title_text) {
         warn('Zero-length tree plotted with equal display branch lengths: ', title_text)
     }
     if (depth <= 0) depth <- 1
-    # Reserve space for three tracks; representative tip names go to their right.
+
+    # Reserve label space before plotting. Measure the actual rendered
+    # text after ape initializes the plot, then shrink it only if necessary.
+    label_cex <- 0.75
+    label_fraction <- if (labelled) 0.32 else 0
+    span <- depth * 1.65 / (1 - label_fraction)
+    label_space <- span * label_fraction
     ape::plot.phylo(tree, type = 'phylogram', direction = 'rightwards',
         use.edge.length = use_lengths, show.tip.label = FALSE, show.node.label = FALSE,
         edge.width = if (labelled) 0.8 else 0.35, no.margin = FALSE,
-        x.lim = c(0, depth * if (labelled) 2.15 else 1.51),
-        y.lim = c(0.5, n + 0.5), main = title_text)
+        x.lim = c(0, span), y.lim = c(0.5, n + 0.5), main = title_text)
     coords <- get('last_plot.phylo', envir = getFromNamespace('.PlotPhyloEnv', 'ape'))
     yy <- coords$yy[seq_len(n)]
     xx <- coords$xx[seq_len(n)]
-    start <- max(xx) + depth * 0.045
-    step <- depth * 0.13
-    w <- depth * 0.105
+    label_start <- max(xx) + depth * 0.025
+    start <- label_start + label_space + depth * 0.025
+    step <- depth * 0.18
+    w <- depth * 0.145
     vals <- list(ann$country, ann$clinical, ann$taxonomy_agreement)
     palettes <- list(country_colors, clinical_colors, agreement_colors)
     headers <- c('Country', 'Clinical', 'GTDB = NCBI')
-    segments(xx, yy, start, yy, col = '#D9D9D9', lwd = 0.25)
+
+    # Guide lines end before the sample names, so no line runs through text.
+    segments(xx, yy, if (labelled) label_start - depth * 0.008 else start,
+             yy, col = '#D9D9D9', lwd = 0.25)
+    if (labelled) {
+        label_width <- max(strwidth(tree$tip.label, cex = label_cex))
+        if (is.finite(label_width) && label_width > label_space * 0.95)
+            label_cex <- label_cex * label_space * 0.95 / label_width
+        text(label_start, yy, labels = tree$tip.label,
+             adj = c(0, 0.5), cex = label_cex)
+    }
     for (j in seq_along(vals)) {
         left <- start + (j - 1L) * step
         rect(left, yy - 0.48, left + w, yy + 0.48,
              col = unname(palettes[[j]][vals[[j]]]), border = NA)
-        text(left + w/2, n + 0.6, labels = headers[j], srt = 50,
-             adj = c(0, 0.5), cex = 0.8)
+        # Place names in the bottom margin, independent of the tip count.
+        header_cex <- min(0.85, 0.85 * (step * 0.90) /
+            strwidth(headers[j], cex = 0.85))
+        mtext(headers[j], side = 1, line = 0.8, at = left + w / 2,
+              adj = 0.5, cex = header_cex, font = 2)
     }
-    if (labelled) text(start + 2 * step + w + depth * 0.02, yy,
-        labels = tree$tip.label, adj = c(0, 0.5), cex = 0.65)
     if (use_lengths && depth > 0) {
         scale <- 10^floor(log10(depth / 4))
         ape::add.scale.bar(x = 0, y = 0.65, length = scale, cex = 0.7, lwd = 1)
     }
     mtext(paste(n, 'genomes | Rectangular layout | Existing root retained'), side = 1,
-          line = 1.7, cex = 0.7)
-    # Separate legend pages keep the tree readable, even with many countries.
+          line = 3.5, cex = 0.7)
+}
+
+legend_groups <- function(ann) {
+    present <- names(country_colors)[names(country_colors) %in% ann$country]
+    split(present, ceiling(seq_along(present) / 60L))
+}
+
+plot_legend_panel <- function(group, k, total) {
     par(mar = c(2, 2, 3, 2), xpd = FALSE)
-    present_countries <- names(country_colors)[names(country_colors) %in% ann$country]
-    groups <- split(present_countries, ceiling(seq_along(present_countries) / 60L))
+    plot.new(); plot.window(xlim = c(0, 1), ylim = c(0, 1))
+    title(main = paste0('Annotation legend', if (total > 1L) paste0(' (', k, '/', total, ')') else ''))
+    legend(0.02, 0.98, legend = names(clinical_colors), fill = clinical_colors,
+           border = NA, title = 'Clinical', bty = 'n', cex = 0.9)
+    legend(0.54, 0.98, legend = names(agreement_colors), fill = agreement_colors,
+           border = NA, title = 'GTDB / NCBI species', bty = 'n', cex = 0.9)
+    for (j in seq_along(group)) {
+        column <- (j-1L) %/% 20L
+        row <- (j-1L) %% 20L
+        x <- 0.02 + column * 0.33
+        y <- 0.80 - row * 0.037
+        rect(x, y - 0.009, x + 0.014, y + 0.009, col = country_colors[group[j]], border = NA)
+        text(x + 0.02, y, group[j], adj = c(0, 0.5), cex = 0.76)
+    }
+    text(0.02, 0.86, 'Country', adj = 0, font = 2, cex = 1)
+}
+
+plot_annotated <- function(tree, ann, prefix, title_text, labelled) {
+    n <- length(tree$tip.label)
+    height <- if (labelled) max(8, n * 0.19 + 3) else max(12, min(55, n * 0.018 + 3))
+    width <- if (labelled) 16 else 12
+    groups <- legend_groups(ann)
+    # Close each device even if a plotting error occurs.
+    grDevices::pdf(paste0(prefix, '.pdf'), width = width, height = height,
+                   useDingbats = FALSE, onefile = TRUE)
+    tryCatch({
+        plot_tree_panel(tree, ann, title_text, labelled)
+        for (k in seq_along(groups)) plot_legend_panel(groups[[k]], k, length(groups))
+    }, finally = grDevices::dev.off())
+
+    # A PNG stores one page, so export the tree and the legend(s) separately.
+    # Use Cairo on headless Linux where available; cap the tallest bitmap.
+    dpi <- min(300, floor(16000 / max(width, height)))
+    open_png <- function(path, w, h, res) {
+        opts <- list(filename = path, width = w, height = h, units = 'in',
+                     res = res, bg = 'white')
+        if (capabilities('cairo')) opts$type <- 'cairo'
+        do.call(grDevices::png, opts)
+    }
+    open_png(paste0(prefix, '.png'), width, height, dpi)
+    tryCatch(plot_tree_panel(tree, ann, title_text, labelled),
+             finally = grDevices::dev.off())
     for (k in seq_along(groups)) {
-        plot.new(); plot.window(xlim = c(0, 1), ylim = c(0, 1))
-        title(main = paste0('Annotation legend', if (length(groups) > 1) paste0(' (', k, '/', length(groups), ')') else ''))
-        group <- groups[[k]]
-        if (k == 1L) {
-            legend(0.02, 0.98, legend = names(clinical_colors), fill = clinical_colors,
-                   border = NA, title = 'Clinical', bty = 'n', cex = 0.9)
-            legend(0.54, 0.98, legend = names(agreement_colors), fill = agreement_colors,
-                   border = NA, title = 'GTDB / NCBI species', bty = 'n', cex = 0.9)
-        }
-        # Explicit positions avoid overlapping country labels for tall PDFs.
-        for (j in seq_along(group)) {
-            column <- (j-1L) %/% 20L
-            row <- (j-1L) %% 20L
-            x <- 0.02 + column * 0.33
-            y <- 0.80 - row * 0.037
-            rect(x, y - 0.009, x + 0.014, y + 0.009, col = country_colors[group[j]], border = NA)
-            text(x + 0.02, y, group[j], adj = c(0, 0.5), cex = 0.76)
-        }
-        text(0.02, 0.86, 'Country', adj = 0, font = 2, cex = 1)
+        suffix <- if (length(groups) == 1L) '_legend.png' else sprintf('_legend_%02d.png', k)
+        open_png(paste0(prefix, suffix), 12, 10, 200)
+        tryCatch(plot_legend_panel(groups[[k]], k, length(groups)),
+                 finally = grDevices::dev.off())
+        info('Written: ', prefix, suffix)
     }
 }
 
@@ -344,8 +389,10 @@ annotate_tree <- function(path, kind) {
     prefix <- file.path(outdir, paste0(genus, '_', kind, '_annotated'))
     write.table(ann, paste0(prefix, '_metadata.tsv'), sep = '\t', quote = TRUE,
         row.names = FALSE, na = '')
-    plot_annotated(tree, ann, paste0(prefix, '.pdf'), paste(genus, '-', kind, 'tree'))
+    plot_annotated(tree, ann, prefix, paste(genus, '-', kind, 'tree'),
+                   labelled = identical(kind, 'representatives'))
     info('Written: ', prefix, '.pdf')
+    info('Written: ', prefix, '.png')
     info('Written: ', prefix, '_metadata.tsv')
 }
 annotate_tree(rep_tree, 'representatives')
