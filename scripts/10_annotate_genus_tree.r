@@ -227,6 +227,37 @@ country_colors <- c(country_colors, Unknown = '#BDBDBD')
 clinical_colors <- c(Clinical = '#C74444', 'Non-clinical' = '#31936A', Unknown = '#BDBDBD')
 agreement_colors <- c(Match = '#31936A', Mismatch = '#C74444', Unknown = '#BDBDBD')
 
+# Independent, deterministic categorical palette for GTDB species. Use several
+# lightness/chroma levels and greedily select separated colours in Lab space.
+# Species names (including GTDB suffixes) are retained verbatim after extraction.
+species_levels <- sort(unique(gtdb_species[!is.na(gtdb_species)]), method = 'radix')
+make_species_colors <- function(n) {
+    if (!n) return(character(0))
+    grid <- expand.grid(h = seq(0, 345, by = 15), l = c(40, 58, 76), c = c(45, 70))
+    candidates <- unique(grDevices::hcl(grid$h, grid$c, grid$l, fixup = TRUE))
+    if (n > length(candidates)) return(grDevices::hcl.colors(n, 'Dynamic'))
+    lab <- grDevices::convertColor(t(grDevices::col2rgb(candidates)) / 255,
+                                   from = 'sRGB', to = 'Lab')
+    chosen <- integer(n)
+    chosen[1] <- which.max(lab[, 2])
+    nearest <- rep(Inf, length(candidates))
+    for (i in seq_len(n)) {
+        if (i > 1L) chosen[i] <- which.max(nearest)
+        delta <- sweep(lab, 2L, lab[chosen[i], ], FUN = '-')
+        nearest <- pmin(nearest, rowSums(delta ^ 2))
+        nearest[chosen[seq_len(i)]] <- -Inf
+    }
+    candidates[chosen]
+}
+species_colors <- c(setNames(make_species_colors(length(species_levels)), species_levels),
+                    Unknown = '#BDBDBD')
+species_track <- function(ann) {
+    values <- ann$gtdb_species
+    values[is.na(values)] <- 'Unknown'
+    values
+}
+
+
 # Match first by complete tip identifier. If a tree label includes an accession
 # plus a species name, allow a unique, versioned accession token as a fallback.
 match_tips <- function(labels) {
@@ -259,7 +290,8 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     # text after ape initializes the plot, then shrink it only if necessary.
     label_cex <- 0.75
     label_fraction <- if (labelled) 0.32 else 0
-    span <- depth * 1.65 / (1 - label_fraction)
+    # The expanded tree gets one additional metadata track.
+    span <- depth * (if (labelled) 1.65 else 1.85) / (1 - label_fraction)
     label_space <- span * label_fraction
     ape::plot.phylo(tree, type = 'phylogram', direction = 'rightwards',
         use.edge.length = use_lengths, show.tip.label = FALSE, show.node.label = FALSE,
@@ -275,6 +307,11 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     vals <- list(ann$country, ann$clinical, ann$taxonomy_agreement)
     palettes <- list(country_colors, clinical_colors, agreement_colors)
     headers <- c('Country', 'Clinical', 'GTDB = NCBI')
+    if (!labelled) {
+        vals <- c(vals, list(species_track(ann)))
+        palettes <- c(palettes, list(species_colors))
+        headers <- c(headers, 'GTDB species')
+    }
 
     # Guide lines end before the sample names, so no line runs through text.
     segments(xx, yy, if (labelled) label_start - depth * 0.008 else start,
@@ -304,65 +341,90 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
           line = 3.5, cex = 0.7)
 }
 
-plot_combined_legend_panel <- function(ann, labelled) {
-    present <- names(country_colors)[names(country_colors) %in% unique(ann$country)]
-    if (!'Unknown' %in% present && any(ann$country == 'Unknown'))
-        present <- c(present, 'Unknown')
-    n_country <- length(present)
-    n_cols <- if (n_country <= 18L) 1L else if (n_country <= 36L) 2L else if (n_country <= 60L) 3L else 4L
-    n_rows <- max(1L, ceiling(n_country / n_cols))
+# Build legend sections from the categories actually present in this tree.
+# A variable-height panel keeps all categories on the same PDF/PNG page.
+legend_sections <- function(ann, labelled) {
+    present <- function(palette, values) {
+        palette[names(palette) %in% unique(values)]
+    }
+    sections <- list(Country = present(country_colors, ann$country))
+    if (!labelled)
+        sections[['GTDB species']] <- present(species_colors, species_track(ann))
+    sections
+}
+legend_columns <- function(n, labelled) min(n, if (labelled) 3L else 4L)
+legend_section_height <- function(n, labelled) {
+    if (!n) return(0)
+    0.48 + 0.23 * ceiling(n / legend_columns(n, labelled))
+}
+get_legend_height <- function(sections, labelled) {
+    1.65 + sum(vapply(sections, function(p) {
+        legend_section_height(length(p), labelled)
+    }, numeric(1))) + 0.20
+}
 
-    par(mar = c(0.8, 1.2, 1.4, 1.2), xpd = NA)
-    plot.new(); plot.window(xlim = c(0, 1), ylim = c(0, 1))
-    title(main = 'Annotation legend', cex.main = if (labelled) 1.2 else 1.1, line = 0.3)
+plot_combined_legend_panel <- function(sections, labelled, legend_height) {
+    par(mar = c(0, 0, 0, 0), xpd = FALSE)
+    plot.new()
+    plot.window(xlim = c(0, 1), ylim = c(0, legend_height), xaxs = 'i', yaxs = 'i')
+    text(0.5, legend_height - 0.20, 'Annotation legend', font = 2, cex = 1.1)
+    # Use physical-size swatches so they are not stretched by the plot aspect ratio.
+    box_w <- 0.11 / par('pin')[1]
+    box_h <- 0.11 * legend_height / par('pin')[2]
+    draw_key <- function(x, y, label, color, max_width, italic = FALSE) {
+        rect(x, y - box_h / 2, x + box_w, y + box_h / 2,
+             col = unname(color), border = NA)
+        tx <- x + box_w + 0.008
+        available <- max_width - box_w - 0.012
+        face <- if (italic && label != 'Unknown') 3 else 1
+        cex <- 0.82
+        tw <- strwidth(label, cex = cex, font = face)
+        if (tw > available) cex <- cex * available / tw
+        text(tx, y, label, adj = c(0, 0.5), cex = cex, font = face)
+    }
+    draw_status <- function(x, heading, palette) {
+        text(x, legend_height - 0.53, heading, adj = c(0, 0.5), font = 2, cex = 0.95)
+        for (i in seq_along(palette))
+            draw_key(x, legend_height - 0.65 - i * 0.23,
+                     names(palette)[i], palette[i], 0.45)
+    }
+    draw_status(0.035, 'Clinical', clinical_colors)
+    draw_status(0.52, 'GTDB / NCBI species', agreement_colors)
 
-    legend_cex <- if (labelled) 0.85 else 0.75
-    legend(0.02, 0.95, legend = names(clinical_colors), fill = clinical_colors,
-           border = NA, title = 'Clinical', bty = 'n', cex = legend_cex,
-           x.intersp = 0.7, y.intersp = 0.9)
-    legend(0.52, 0.95, legend = names(agreement_colors), fill = agreement_colors,
-           border = NA, title = 'GTDB / NCBI species', bty = 'n', cex = legend_cex,
-           x.intersp = 0.7, y.intersp = 0.9)
-
-    text(0.02, 0.72, 'Country', adj = c(0, 0.5), font = 2, cex = if (labelled) 1 else 0.95)
-
-    if (n_country > 0L) {
-        x0 <- 0.02
-        x1 <- 0.98
-        y_top <- 0.66
-        y_bottom <- 0.06
-        col_width <- (x1 - x0) / n_cols
-        row_step <- (y_top - y_bottom) / max(n_rows, 1L)
-        text_cex <- min(if (labelled) 0.82 else 0.72,
-                        max(0.42, row_step / 0.030))
-        box_half_h <- min(0.012, row_step * 0.28)
-        box_w <- min(0.012, col_width * 0.06)
-
-        for (j in seq_along(present)) {
-            col_idx <- (j - 1L) %/% n_rows
-            row_idx <- (j - 1L) %% n_rows
-            x <- x0 + col_idx * col_width
-            y <- y_top - (row_idx + 0.5) * row_step
-            rect(x, y - box_half_h, x + box_w, y + box_half_h,
-                 col = country_colors[present[j]], border = NA)
-            text(x + box_w + col_width * 0.03, y, present[j],
-                 adj = c(0, 0.5), cex = text_cex)
+    top <- legend_height - 1.65
+    for (heading in names(sections)) {
+        palette <- sections[[heading]]
+        n <- length(palette)
+        if (!n) next
+        cols <- legend_columns(n, labelled)
+        rows <- ceiling(n / cols)
+        col_width <- 0.93 / cols
+        text(0.035, top - 0.12, heading, adj = c(0, 0.5), font = 2, cex = 0.95)
+        for (j in seq_along(palette)) {
+            col_idx <- (j - 1L) %/% rows
+            row_idx <- (j - 1L) %% rows
+            x <- 0.035 + col_idx * col_width
+            y <- top - 0.36 - row_idx * 0.23
+            draw_key(x, y, names(palette)[j], palette[j], col_width,
+                     italic = identical(heading, 'GTDB species'))
         }
+        top <- top - legend_section_height(n, labelled)
     }
 }
 
 plot_annotated <- function(tree, ann, prefix, title_text, labelled) {
     n <- length(tree$tip.label)
     tree_height <- if (labelled) max(8, n * 0.19 + 3) else max(12, min(55, n * 0.018 + 3))
-    legend_height <- if (labelled) 4.8 else 7.0
+    sections <- legend_sections(ann, labelled)
+    legend_height <- get_legend_height(sections, labelled)
     total_height <- tree_height + legend_height
-    width <- if (labelled) 16 else 13
+    width <- if (labelled) 16 else 14.5
 
     draw_full_page <- function() {
         layout(matrix(c(1, 2), nrow = 2, byrow = TRUE),
                heights = c(tree_height, legend_height))
         plot_tree_panel(tree, ann, title_text, labelled)
-        plot_combined_legend_panel(ann, labelled)
+        plot_combined_legend_panel(sections, labelled, legend_height)
     }
 
     grDevices::pdf(paste0(prefix, '.pdf'), width = width, height = total_height,
