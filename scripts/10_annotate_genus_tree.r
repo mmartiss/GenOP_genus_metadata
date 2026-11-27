@@ -227,10 +227,13 @@ country_colors <- c(country_colors, Unknown = '#BDBDBD')
 clinical_colors <- c(Clinical = '#C74444', 'Non-clinical' = '#31936A', Unknown = '#BDBDBD')
 agreement_colors <- c(Match = '#31936A', Mismatch = '#C74444', Unknown = '#BDBDBD')
 
-# Independent, deterministic categorical palette for GTDB species. Use several
-# lightness/chroma levels and greedily select separated colours in Lab space.
-# Species names (including GTDB suffixes) are retained verbatim after extraction.
-species_levels <- sort(unique(gtdb_species[!is.na(gtdb_species)]), method = 'radix')
+# One shared palette for GTDB and NCBI. GTDB names come first to retain
+# existing colour assignments whenever the palette algorithm permits it.
+# Case-insensitive keys match the taxonomy agreement calculation; suffixes remain.
+gtdb_levels <- sort(unique(gtdb_species[!is.na(gtdb_species)]), method = 'radix')
+ncbi_levels <- sort(unique(ncbi_species[!is.na(ncbi_species)]), method = 'radix')
+species_levels <- c(gtdb_levels, ncbi_levels)
+species_levels <- species_levels[!duplicated(tolower(species_levels))]
 make_species_colors <- function(n) {
     if (!n) return(character(0))
     grid <- expand.grid(h = seq(0, 345, by = 15), l = c(40, 58, 76), c = c(45, 70))
@@ -251,8 +254,10 @@ make_species_colors <- function(n) {
 }
 species_colors <- c(setNames(make_species_colors(length(species_levels)), species_levels),
                     Unknown = '#BDBDBD')
-species_track <- function(ann) {
-    values <- ann$gtdb_species
+species_track <- function(ann, column = 'gtdb_species') {
+    values <- ann[[column]]
+    # Use the same canonical name for both taxonomies, including case variants.
+    values <- species_levels[match(tolower(values), tolower(species_levels))]
     values[is.na(values)] <- 'Unknown'
     values
 }
@@ -290,8 +295,8 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     # text after ape initializes the plot, then shrink it only if necessary.
     label_cex <- 0.75
     label_fraction <- if (labelled) 0.32 else 0
-    # The expanded tree gets one additional metadata track.
-    span <- depth * (if (labelled) 1.65 else 1.85) / (1 - label_fraction)
+    # The expanded tree gets two additional species tracks.
+    span <- depth * (if (labelled) 1.65 else 2.05) / (1 - label_fraction)
     label_space <- span * label_fraction
     ape::plot.phylo(tree, type = 'phylogram', direction = 'rightwards',
         use.edge.length = use_lengths, show.tip.label = FALSE, show.node.label = FALSE,
@@ -308,9 +313,10 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     palettes <- list(country_colors, clinical_colors, agreement_colors)
     headers <- c('Country', 'Clinical', 'GTDB = NCBI')
     if (!labelled) {
-        vals <- c(vals, list(species_track(ann)))
-        palettes <- c(palettes, list(species_colors))
-        headers <- c(headers, 'GTDB species')
+        vals <- c(vals, list(species_track(ann, 'gtdb_species'),
+                             species_track(ann, 'ncbi_species')))
+        palettes <- c(palettes, list(species_colors, species_colors))
+        headers <- c(headers, 'GTDB species', 'NCBI species')
     }
 
     # Guide lines end before the sample names, so no line runs through text.
@@ -349,7 +355,8 @@ legend_sections <- function(ann, labelled) {
     }
     sections <- list(Country = present(country_colors, ann$country))
     if (!labelled)
-        sections[['GTDB species']] <- present(species_colors, species_track(ann))
+        sections[['Species (GTDB / NCBI)']] <- present(species_colors,
+            c(species_track(ann, 'gtdb_species'), species_track(ann, 'ncbi_species')))
     sections
 }
 legend_columns <- function(n, labelled) min(n, if (labelled) 3L else 4L)
@@ -406,7 +413,7 @@ plot_combined_legend_panel <- function(sections, labelled, legend_height) {
             x <- 0.035 + col_idx * col_width
             y <- top - 0.36 - row_idx * 0.23
             draw_key(x, y, names(palette)[j], palette[j], col_width,
-                     italic = identical(heading, 'GTDB species'))
+                     italic = identical(heading, 'Species (GTDB / NCBI)'))
         }
         top <- top - legend_section_height(n, labelled)
     }
@@ -418,7 +425,7 @@ plot_annotated <- function(tree, ann, prefix, title_text, labelled) {
     sections <- legend_sections(ann, labelled)
     legend_height <- get_legend_height(sections, labelled)
     total_height <- tree_height + legend_height
-    width <- if (labelled) 16 else 14.5
+    width <- 16
 
     draw_full_page <- function() {
         layout(matrix(c(1, 2), nrow = 2, byrow = TRUE),
