@@ -69,4 +69,9 @@ echo "[STEP 09] Extracting genus phylogenetic trees..."
 
 Rscript scripts/09_extract_genus_tree.r "${GENUS}"
 
+# 10 - Trees annotation
+echo "[STEP 10] Adding metadata to the trees"
+
+Rscript scripts/10_annotate_genus_tree.r "${GENUS}"
+
 echo "[DONE] Pipeline completed for ${GENUS}"

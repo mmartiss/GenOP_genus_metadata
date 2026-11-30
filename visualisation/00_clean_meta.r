@@ -12,3 +12,15 @@ new_df <- read.delim(
   "//wsl.localhost/Debian/home/marabr/GenOP_genus_metadata/data/processed/Serratia_clean_metadata.tsv",
   header = TRUE
 )
+
+
+
+countries <- read.delim(
+  "//wsl.localhost/Debian/home/marabr/GenOP_genus_metadata/data/processed/Serratia_species_summary.tsv",
+  header = TRUE
+)
+
+standardized <- read.delim(
+  "//wsl.localhost/Debian/home/marabr/GenOP_genus_metadata/data/processed/Serratia_standardized_metadata.tsv",
+  header = TRUE
+)
