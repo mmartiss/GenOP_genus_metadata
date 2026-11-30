@@ -196,6 +196,80 @@ if (!is.null(clinical_col)) {
     }
 }
 
+# Ecological origin: conservative mapping of standardized source values.
+# Only exact, normalized values are mapped. A generic host-associated or
+# clinical designation alone does not identify the ecological origin.
+# Keep the source evidence in the output TSV for review and mapping refinement.
+origin_aliases <- list(
+    Human = c('human', 'homo sapiens', 'human associated', 'human host',
+              'human derived', 'human sample', 'human clinical sample', 'human clinical'),
+    Animal = c('animal', 'animal associated', 'animal host', 'animal derived',
+               'animal sample', 'non human animal', 'mammal', 'bird', 'fish',
+               'bos taurus', 'sus scrofa', 'mus musculus', 'rattus norvegicus',
+               'gallus gallus', 'dog', 'cat', 'cattle', 'pig', 'chicken'),
+    Plant = c('plant', 'plant associated', 'plant host', 'plant derived',
+              'plant tissue', 'plant sample', 'rhizosphere', 'phyllosphere',
+              'plant root', 'plant leaf'),
+    Insect = c('insect', 'insect associated', 'insect host', 'insect derived',
+               'aphid', 'aphids', 'mosquito', 'fly', 'bee', 'beetle',
+               'acyrthosiphon pisum', 'apis mellifera', 'drosophila melanogaster'),
+    Soil = c('soil', 'soil associated', 'soil sample', 'forest soil',
+             'agricultural soil', 'garden soil'),
+    Water = c('water', 'aquatic', 'aquatic environment', 'water associated',
+              'water sample', 'freshwater', 'fresh water', 'seawater', 'sea water',
+              'marine water', 'marine environment', 'river water', 'lake water',
+              'surface water', 'groundwater', 'drinking water', 'wastewater',
+              'waste water', 'sewage'),
+    'Built environment' = c('built environment', 'built environment associated',
+                            'indoor environment', 'hospital environment',
+                            'hospital surface', 'indoor surface', 'industrial environment'),
+    Food = c('food', 'food associated', 'food sample', 'food product',
+             'food derived', 'dairy product', 'fermented food')
+)
+origin_key <- function(x) {
+    x <- tolower(clean(x))
+    trimws(gsub('[[:space:]]+', ' ', gsub('[_-]+', ' ', x)))
+}
+origin_lookup <- setNames(rep(names(origin_aliases), lengths(origin_aliases)),
+                          origin_key(unlist(origin_aliases, use.names = FALSE)))
+if (anyDuplicated(names(origin_lookup))) stop('Duplicate ecological origin aliases.')
+origin_colors <- c(Human = '#D55E00', Animal = '#CC79A7', Plant = '#009E73',
+                   Insect = '#E69F00', Soil = '#795548', Water = '#0072B2',
+                   'Built environment' = '#7353BA', Food = '#56B4E9',
+                   'Mixed evidence' = '#343434', Unknown = '#BDBDBD')
+origin_fields <- list(
+    ecology = c('ecology', 'ecology_standardized', 'standardized_ecology'),
+    host = c('host', 'host_standardized', 'standardized_host'),
+    isolation_source = c('isolation_source', 'isolation_source_standardized', 'standardized_isolation_source'),
+    environment = c('environment', 'environment_standardized', 'standardized_environment')
+)
+origin_cols <- unlist(lapply(origin_fields, function(keys)
+    find_col('origin-unused', keys, required = FALSE)), use.names = FALSE)
+origin <- rep('Unknown', nrow(m))
+origin_evidence <- rep(NA_character_, nrow(m))
+if (length(origin_cols)) {
+    info('Ecological origin columns: ', paste(origin_cols, collapse = ', '))
+    raw_origin <- lapply(origin_cols, function(col) clean(m[[col]]))
+    mapped_origin <- lapply(raw_origin, function(x) unname(origin_lookup[origin_key(x)]))
+    for (i in seq_len(nrow(m))) {
+        raw <- vapply(raw_origin, function(x) x[i], character(1))
+        mapped <- vapply(mapped_origin, function(x) x[i], character(1))
+        categories <- unique(mapped[!is.na(mapped)])
+        # Insect is a more specific animal category, not contradictory evidence.
+        if ('Insect' %in% categories) categories <- setdiff(categories, 'Animal')
+        origin[i] <- if (!length(categories)) 'Unknown' else
+            if (length(categories) == 1L) categories[1] else 'Mixed evidence'
+        present <- !is.na(raw)
+        if (any(present)) origin_evidence[i] <- paste(
+            paste0(origin_cols[present], '=', raw[present], ' [',
+                   ifelse(is.na(mapped[present]), 'unmapped', mapped[present]), ']'),
+            collapse = '; ')
+    }
+} else {
+    warn('No ecological source columns found; ecological origin set to Unknown.')
+}
+info('Ecological origin: ', paste(names(table(origin)), table(origin), collapse = '; '))
+
 # Extract species rank if input is a full GTDB/NCBI taxonomy string.
 # Preserve GTDB species suffixes (_A, _B, etc.).
 extract_species <- function(x) {
@@ -295,8 +369,8 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     # text after ape initializes the plot, then shrink it only if necessary.
     label_cex <- 0.75
     label_fraction <- if (labelled) 0.32 else 0
-    # The expanded tree gets two additional species tracks.
-    span <- depth * (if (labelled) 1.65 else 2.05) / (1 - label_fraction)
+    # The expanded tree gets two species tracks and an ecological origin track.
+    span <- depth * (if (labelled) 1.65 else 2.25) / (1 - label_fraction)
     label_space <- span * label_fraction
     ape::plot.phylo(tree, type = 'phylogram', direction = 'rightwards',
         use.edge.length = use_lengths, show.tip.label = FALSE, show.node.label = FALSE,
@@ -314,9 +388,9 @@ plot_tree_panel <- function(tree, ann, title_text, labelled) {
     headers <- c('Country', 'Clinical', 'GTDB = NCBI')
     if (!labelled) {
         vals <- c(vals, list(species_track(ann, 'gtdb_species'),
-                             species_track(ann, 'ncbi_species')))
-        palettes <- c(palettes, list(species_colors, species_colors))
-        headers <- c(headers, 'GTDB species', 'NCBI species')
+                             species_track(ann, 'ncbi_species'), ann$ecological_origin))
+        palettes <- c(palettes, list(species_colors, species_colors, origin_colors))
+        headers <- c(headers, 'GTDB species', 'NCBI species', 'Ecological origin')
     }
 
     # Guide lines end before the sample names, so no line runs through text.
@@ -354,9 +428,11 @@ legend_sections <- function(ann, labelled) {
         palette[names(palette) %in% unique(values)]
     }
     sections <- list(Country = present(country_colors, ann$country))
-    if (!labelled)
+    if (!labelled) {
         sections[['Species (GTDB / NCBI)']] <- present(species_colors,
             c(species_track(ann, 'gtdb_species'), species_track(ann, 'ncbi_species')))
+        sections[['Ecological origin']] <- present(origin_colors, ann$ecological_origin)
+    }
     sections
 }
 legend_columns <- function(n, labelled) min(n, if (labelled) 3L else 4L)
@@ -425,7 +501,7 @@ plot_annotated <- function(tree, ann, prefix, title_text, labelled) {
     sections <- legend_sections(ann, labelled)
     legend_height <- get_legend_height(sections, labelled)
     total_height <- tree_height + legend_height
-    width <- 16
+    width <- if (labelled) 16 else 17.5
 
     draw_full_page <- function() {
         layout(matrix(c(1, 2), nrow = 2, byrow = TRUE),
@@ -465,8 +541,9 @@ annotate_tree <- function(path, kind) {
         metadata_matched = matched, country = country[idx], clinical = clinical[idx],
         clinical_evidence = clinical_evidence[idx], gtdb_species = gtdb_species[idx],
         ncbi_species = ncbi_species[idx], taxonomy_agreement = agreement[idx],
+        ecological_origin = origin[idx], origin_evidence = origin_evidence[idx],
         stringsAsFactors = FALSE)
-    for (s in c('country', 'clinical', 'taxonomy_agreement')) ann[[s]][!matched] <- 'Unknown'
+    for (s in c('country', 'clinical', 'taxonomy_agreement', 'ecological_origin')) ann[[s]][!matched] <- 'Unknown'
     info('Tips: ', nrow(ann), '; matched: ', sum(matched), '; unmatched: ', sum(!matched))
     if (any(!matched)) warn('Unmatched tips retained as Unknown; inspect output metadata TSV.')
     info('Clinical: ', paste(names(table(ann$clinical)), table(ann$clinical), collapse='; '))
