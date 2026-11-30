@@ -2,9 +2,8 @@
 Collects genus metadata
 
 ### Needed
-Rscript (apt install r-base)
+Rscript (apt install r-base) \
 ape, data.table, R.utils (script -e 'install.packages(c("ape", "data.table", "R.utils"), repos="https://cloud.r-project.org")')
-
 
 ## Filter by genus
 GTDB genus Serratia	2947 \
@@ -187,3 +186,8 @@ BioSample IDs with SRA runs: 1401
 | S. nevei A | 1 | S. nevei | Germany (1) | No (1) | Soil (1) |
 | S. nevei B | 2 | S. marcescens | France (1); Italy (1) | Yes (1); Unknown (1) | Blood (1); Unknown (1) |
 | S. ficaria A | 1 | S. ficaria | France (1) | No (1) | Plant (1) |
+
+## Visualisation directory
+It is just for human eyes, to see whats in the tables. \
+Can be changed or deleted. \
+It doesn't make a difference for the pipe.
