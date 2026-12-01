@@ -8,7 +8,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-DATA_DIR="${PROJECT_DIR}/data/raw/gtdb"
+DATA_DIR="${PROJECT_DIR}/data/gtdb"
 FILE_NAME="bac120_metadata.tsv.gz"
 URL="https://data.gtdb.ecogenomic.org/releases/latest/${FILE_NAME}"
 
