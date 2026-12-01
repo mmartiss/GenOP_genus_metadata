@@ -1,5 +1,7 @@
-data/raw/*
-!data/raw/.dir
+data/gtdb/*
+!data/gtdb/.dir
+data/ncbi/*
+!data/ncbi/.dir
 #data/filtered/*
 #!data/filtered/.dir
 #data/processed/*
