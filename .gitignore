@@ -12,3 +12,6 @@ data/progenomes4/*
 #!data/trees/.dir
 
 old/*
+
+logs/*
+!logs/.dir
