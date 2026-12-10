@@ -2,6 +2,8 @@ data/gtdb/*
 !data/gtdb/.dir
 data/ncbi/*
 !data/ncbi/.dir
+data/progenomes4/*
+!data/progenomes4/.dir
 #data/filtered/*
 #!data/filtered/.dir
 #data/processed/*
