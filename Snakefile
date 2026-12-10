@@ -24,3 +24,14 @@ rule download_pg4:
 		"logs/pg4/download_pg4.log"
 	shell:
 		"./scripts/download/01_download_progenomes.sh > {log} 2>&1"
+
+# Need to fix logging
+rule download_ncbi:
+	input:
+	output:
+		sra="data/ncbi/sra.tsv",
+		bioproject="data/ncbi/bioproject.tsv"
+	log:
+		"logs/ncbi/download_ncbi.log"
+	script:
+		"scripts/download/02_download_ncbi.py"
