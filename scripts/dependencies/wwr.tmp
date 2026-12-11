@@ -1,0 +1,9 @@
+# WWR - what was ran
+
+sudo apt install curl gzip
+
+conda install -c conda-forge awscli
+
+conda install -c bioconda entrez-direct csvtk
+
+conda install requests
