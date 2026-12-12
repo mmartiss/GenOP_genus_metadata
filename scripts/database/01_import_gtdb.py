@@ -59,6 +59,20 @@ def main():
             ) 
         "
 
+        params = [str(input_path)]
 
+        if args.limit is not None:
+            query += " Limit ?"
+            params.append(args.limit)
+
+
+        # Jau actual import
+
+        print("[INFO] Importing GTDB metadata")
+
+        con.execute(query, params)
+        
+        # Check
+        row_count = con.execute("
 
     
