@@ -48,7 +48,7 @@ def main():
     try:
          
     # Maybe come back to this, idk if its okay to use a placeholder
-        query = "
+        query = """
             create table raw.gtdb
             select *
             from read_csv(
@@ -57,7 +57,7 @@ def main():
                 header = true,
                 all_varchar = true
             ) 
-        "
+        """
 
         params = [str(input_path)]
 
@@ -71,17 +71,17 @@ def main():
         con.execute(query, params)
         
         # Check
-        row_count = con.execute("
+        row_count = con.execute("""
             select count(*)
             from raw.gtdb
-        ").fetchone()[0]
+        """).fetchone()[0]
 
-        column_count = con.execute("
+        column_count = con.execute("""
             select count(*)
             from information_schema.columns
             where table_schema = 'raw'
             and table_name = 'gtdb'
-        ".fetchone()[0]
+        """.fetchone()[0]
 
         print(f"[INFO] Rows: {row_count:,}")
         print(f"[INFO] Columns: {column_count}")
