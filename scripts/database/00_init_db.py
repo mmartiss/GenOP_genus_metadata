@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 # This is a script to initialize DB
 
 import duckdb
@@ -26,7 +28,9 @@ def main():
 		parents = True,
 		exist_ok = True
 	)
-	
+    
+    print(f"[INFO] Database: {db_path}")
+
 	#-------------------------------------------
 	# Connection obj
 	con = duckdb.connect(str(db_path))
@@ -37,9 +41,19 @@ def main():
     #con.execute("CREATE SCHEMA IF NOT EXISTS core")
     #con.execute("CREATE SCHEMA IF NOT EXISTS analysis")
     #con.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    
-    schemas = ["raw", "core", "analysis", "meta"]
+    try:
 
-    for schema in schemas:
-        con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-        print(f"[INFO] Schema ready: {schema}")
+        schemas = ["raw", "core", "analysis", "meta"]
+
+        for schema in schemas:
+            con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            print(f"[INFO] Schema ready: {schema}")
+
+    finally:
+        con.close()
+
+    print("[DONE] Database initialized")
+
+
+if __name__ == "__main__":
+    main()
