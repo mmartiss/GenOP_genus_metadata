@@ -21,6 +21,7 @@ def main():
     args = parser.parse_args()
 
     #--------------------------------------------------
+    # Checks
 
     db_path = Path(args.db)
     input_path = Path(args.input)
@@ -32,6 +33,22 @@ def main():
     if not input_path.is_file():
         raise FileNotFoundError(input_path)
 
+    if args.limit is not None and args.limit <= 0:
+        parser.error("--limit must be greater than zero")
 
+    #--------------------------------------------------
+    # Query
+
+    # Maybe come back to this, idk if its okay to use a placeholder
+
+    query = "
+        create table raw_gtdb as
+        select *
+        from read_csv(
+            ?,
+            delim = '\t',
+            header = true,
+            all_varchar = true
+        ) 
+    "
     
-
