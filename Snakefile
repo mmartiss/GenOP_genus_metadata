@@ -1,6 +1,6 @@
 # Trying to write snakefile by myself (no AI, it will come here later)
 
-
+configfile: "config/config.yaml"
 
 rule download_gtdb:
 	input:
@@ -33,5 +33,9 @@ rule download_ncbi:
 		bioproject="data/ncbi/bioproject.tsv"
 	log:
 		"logs/ncbi/download_ncbi.log"
-	script:
-		"scripts/download/02_download_ncbi.py"
+	params:
+		email=config["email"]
+	#script:
+	#	"scripts/download/02_download_ncbi.py"
+	shell:
+		"python scripts/download_02_download_ncbi.py --email {params.email:q} > {log} 2>&1"
