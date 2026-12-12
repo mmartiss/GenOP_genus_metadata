@@ -35,20 +35,30 @@ def main():
 
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be greater than zero")
+    
+    print(f"[INFO] Database: {db_path}")
+    print(f"[INFO] Input: {input_path}")
+    print(f"[INFO] Limit: {args.limit}")
 
     #--------------------------------------------------
     # Query
 
-    # Maybe come back to this, idk if its okay to use a placeholder
+    con = duckdb.conect(str(db_path))
 
-    query = "
-        create table raw_gtdb as
-        select *
-        from read_csv(
-            ?,
-            delim = '\t',
-            header = true,
-            all_varchar = true
-        ) 
-    "
+    try:
+         
+    # Maybe come back to this, idk if its okay to use a placeholder
+        query = "
+            create table raw_gtdb as
+            select *
+            from read_csv(
+                ?,
+                delim = '\t',
+                header = true,
+                all_varchar = true
+            ) 
+        "
+
+
+
     
