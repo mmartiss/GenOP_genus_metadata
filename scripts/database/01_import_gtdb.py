@@ -74,5 +74,19 @@ def main():
         
         # Check
         row_count = con.execute("
+            select count(*)
+            from raw.gtdb
+        ").fetchone()[0]
+
+        column_count = con.execute("
+            select count(*)
+            from information_schema.columns
+            where table_schema = 'raw'
+            and table_name = 'gtdb'
+        ".fetchone()[0]
+
+        print(f"[INFO] Rows: {row_count:,}")
+        print(f"[INFO] Columns: {column_count}")
+
 
     
