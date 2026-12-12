@@ -12,9 +12,9 @@ def main():
         description = "Import GTDB metadata into DB"
     )
     
-    parser.add_argument("--db", required = True, default = "database/genop.duckdb")
+    parser.add_argument("--db", default = "database/genop.duckdb")
 
-    parser.add_argument("--input", required = True, default = "data/gtdb/bac120_metadata.tsv.gz")
+    parser.add_argument("--input", default = "data/gtdb/bac120_metadata.tsv.gz")
 
     parser.add_argument("--limit", type = int, default = None)
 
@@ -49,7 +49,7 @@ def main():
          
     # Maybe come back to this, idk if its okay to use a placeholder
         query = "
-            create table raw_gtdb as
+            create table raw.gtdb
             select *
             from read_csv(
                 ?,
@@ -65,8 +65,6 @@ def main():
             query += " Limit ?"
             params.append(args.limit)
 
-
-        # Jau actual import
 
         print("[INFO] Importing GTDB metadata")
 
@@ -91,7 +89,7 @@ def main():
     finally:
         con.close()
 
-    print([DONE] GDTB imported successfuly")
+    print("[DONE] GDTB imported successfuly")
 
 
 if __name__ == "__main__":
