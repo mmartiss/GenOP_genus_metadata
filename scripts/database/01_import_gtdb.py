@@ -43,7 +43,7 @@ def main():
     #--------------------------------------------------
     # Query
 
-    con = duckdb.conect(str(db_path))
+    con = duckdb.connect(str(db_path))
 
     try:
          
@@ -88,5 +88,16 @@ def main():
         print(f"[INFO] Rows: {row_count:,}")
         print(f"[INFO] Columns: {column_count}")
 
+    finally:
+        con.close()
 
+    print([DONE] GDTB imported successfuly")
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+                                   
     
