@@ -33,5 +33,13 @@ def main():
     # It creates DB if not there, opens it of exists
     # With con obj, run SQL
     
+    #con.execute("CREATE SCHEMA IF NOT EXISTS raw")
+    #con.execute("CREATE SCHEMA IF NOT EXISTS core")
+    #con.execute("CREATE SCHEMA IF NOT EXISTS analysis")
+    #con.execute("CREATE SCHEMA IF NOT EXISTS meta")
+    
+    schemas = ["raw", "core", "analysis", "meta"]
 
-
+    for schema in schemas:
+        con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        print(f"[INFO] Schema ready: {schema}")
