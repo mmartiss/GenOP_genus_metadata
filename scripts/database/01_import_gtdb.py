@@ -8,7 +8,7 @@ import duckdb
 
 def main():
     
-    parser = argparse.Argumentparser(
+    parser = argparse.ArgumentParser(
         description = "Import GTDB metadata into DB"
     )
     
@@ -49,7 +49,7 @@ def main():
          
     # Maybe come back to this, idk if its okay to use a placeholder
         query = """
-            create table raw.gtdb
+            create table raw.gtdb as
             select *
             from read_csv(
                 ?,
@@ -81,7 +81,7 @@ def main():
             from information_schema.columns
             where table_schema = 'raw'
             and table_name = 'gtdb'
-        """.fetchone()[0]
+        """).fetchone()[0]
 
         print(f"[INFO] Rows: {row_count:,}")
         print(f"[INFO] Columns: {column_count}")
