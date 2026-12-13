@@ -49,7 +49,7 @@ def main():
     print(f"[INFO] Database: {db_path}")
     
     print(f"[INFO] ANI: {ani_path}")
-    print(f"[INFO] Concensus: {consens_path}")
+    print(f"[INFO] Consensus: {consens_path}")
     print(f"[INFO] Excluded: {excluded_path}")
     print(f"[INFO] Important: {important_path}")
     print(f"[INFO] NCBI tax: {ncbi_path}")
