@@ -63,7 +63,7 @@ def main():
     con = duckdb.connect(str(db_path))
 
     try:
-        # BioSample
+        # BioSample -----------------------------------
         biosample_query = """
             create table raw.biosample as
             select *
@@ -100,6 +100,47 @@ def main():
 
         print(f"[INFO] Biosample Rows: {row_count:,}")
         print(f"[INFO] Biosample Columns: {column_count}")
+
+
+        # BioSample Attirbutes -----------------------
+        biosample_att_query = """
+            create table raw.biosample_attributes as
+            select *
+            from read_csv(
+                ?,
+                delim = '\t',
+                header = true,
+                all_varchar = true
+            ) 
+        """
+
+        biosample_att = [str(biosample_att_path)]
+
+        if args.limit is not None:
+            query += " Limit ?"
+            biosample_att.append(args.limit)
+
+        print("[INFO] Importing BioSample Attributes metadata")
+
+        con.execute(biosample_Att_query, biosample_att)
+        
+        # Check
+        row_count = con.execute("""
+            select count(*)
+            from raw.biosample_attributes
+        """).fetchone()[0]
+
+        column_count = con.execute("""
+            select count(*)
+            from information_schema.columns
+            where table_schema = 'raw'
+            and table_name = 'biosample_attributes'
+        """).fetchone()[0]
+
+        print(f"[INFO] Biosample Attributes Rows: {row_count:,}")
+        print(f"[INFO] Biosample Attributes Columns: {column_count}")
+
+
 
     finally:
         con.close()
