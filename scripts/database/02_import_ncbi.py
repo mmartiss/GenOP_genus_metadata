@@ -141,6 +141,44 @@ def main():
         print(f"[INFO] Biosample Attributes Columns: {column_count}")
 
 
+        # BioProject -----------------------------------
+        bioproject_query = """
+            create table raw.bioproject as
+            select *
+            from read_csv(
+                ?,
+                delim = '\t',
+                header = true,
+                all_varchar = true
+            ) 
+        """
+
+        bioproject = [str(bioproject_path)]
+
+        if args.limit is not None:
+            query += " Limit ?"
+            bioproject.append(args.limit)
+
+        print("[INFO] Importing BioProject metadata")
+
+        con.execute(bioproject_query, bioproject)
+        
+        # Check
+        row_count = con.execute("""
+            select count(*)
+            from raw.biosample
+        """).fetchone()[0]
+
+        column_count = con.execute("""
+            select count(*)
+            from information_schema.columns
+            where table_schema = 'raw'
+            and table_name = 'biosample'
+        """).fetchone()[0]
+
+        print(f"[INFO] Biosample Rows: {row_count:,}")
+        print(f"[INFO] Biosample Columns: {column_count}")
+
 
     finally:
         con.close()
