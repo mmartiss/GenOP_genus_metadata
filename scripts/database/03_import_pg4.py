@@ -67,7 +67,6 @@ def main():
 
     for table in table_names:
         try:
-            
             query = f"""
                 create table raw.{table} as
                 select *
@@ -83,52 +82,38 @@ def main():
             if args.limit is not None:
                 query += " Limit ?"
                 params.append(args.limit)
+            
+            print(f"[INFO] Importing {path_list[path_count]}")
 
-    try:
-         
-    # Maybe come back to this, idk if its okay to use a placeholder
-        query = """
-            create table raw.gtdb as
-            select *
-            from read_csv(
-                ?,
-                delim = '\t',
-                header = true,
-                all_varchar = true
-            ) 
-        """
+            con.execute(query, params)
+            
+            row_count = con.execute(f"""
+                select count(*)
+                from raw.{table}
+            """).fetchone()[0]
 
-        params = [str(input_path)]
+            column_count = con.execute(f"""
+                select count(*)
+                from information_schema.columns
+                where table_schema = 'raw'
+                and table_name = '{table}'
+            """).fetchone()[0]
 
-        if args.limit is not None:
-            query += " Limit ?"
-            params.append(args.limit)
+            print(f"[INFO] Rows: {row_count:,}")
+            print(f"[INFO] Columns: {column_count}")
+            
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            print(f"[ERROR] {table} import failed. Changes rolled back."
+            raise
 
-
-        print("[INFO] Importing GTDB metadata")
-
-        con.execute(query, params)
-        
-        # Check
-        row_count = con.execute("""
-            select count(*)
-            from raw.gtdb
-        """).fetchone()[0]
-
-        column_count = con.execute("""
-            select count(*)
-            from information_schema.columns
-            where table_schema = 'raw'
-            and table_name = 'gtdb'
-        """).fetchone()[0]
-
-        print(f"[INFO] Rows: {row_count:,}")
-        print(f"[INFO] Columns: {column_count}")
+        path_count+=1
 
     finally:
         con.close()
 
-    print("[DONE] GDTB imported successfuly")
+    print("[DONE] ProGenomes4 imported successfuly")
 
 
 if __name__ == "__main__":
