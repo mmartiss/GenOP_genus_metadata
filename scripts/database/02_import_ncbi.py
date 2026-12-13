@@ -78,7 +78,7 @@ def main():
         biosample = [str(biosample_path)]
 
         if args.limit is not None:
-            query += " Limit ?"
+            biosample_query += " Limit ?"
             biosample.append(args.limit)
 
         print("[INFO] Importing BioSample metadata")
@@ -117,12 +117,12 @@ def main():
         biosample_att = [str(biosample_att_path)]
 
         if args.limit is not None:
-            query += " Limit ?"
+            biosample_att_query += " Limit ?"
             biosample_att.append(args.limit)
 
         print("[INFO] Importing BioSample Attributes metadata")
 
-        con.execute(biosample_Att_query, biosample_att)
+        con.execute(biosample_att_query, biosample_att)
         
         # Check
         row_count = con.execute("""
@@ -156,7 +156,7 @@ def main():
         bioproject = [str(bioproject_path)]
 
         if args.limit is not None:
-            query += " Limit ?"
+            bioproject_query += " Limit ?"
             bioproject.append(args.limit)
 
         print("[INFO] Importing BioProject metadata")
@@ -195,7 +195,7 @@ def main():
         sra = [str(sra_path)]
 
         if args.limit is not None:
-            query += " Limit ?"
+            sra_query += " Limit ?"
             sra.append(args.limit)
 
         print("[INFO] Importing SRA metadata")
