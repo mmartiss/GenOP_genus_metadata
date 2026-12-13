@@ -2,6 +2,9 @@
 
 # Importing NCBI data into raw schema
 
+# Example:
+# python scripts/database/02_import_ncbi.py --db database/genop_test.duckdb --biosample data/ncbi/biosample.tsv --biosample_att data/ncbi/biosample_attributes.tsv --bioproject data/ncbi/bioproject.tsv --sra data/ncbi/sra.tsv --limit 100
+
 import argparse
 from pathlib import Path
 import duckdb
@@ -65,7 +68,7 @@ def main():
     try:
         # BioSample -----------------------------------
         biosample_query = """
-            create table raw.biosample as
+            create or replace table raw.biosample as
             select *
             from read_csv(
                 ?,
@@ -104,7 +107,7 @@ def main():
 
         # BioSample Atributes -----------------------
         biosample_att_query = """
-            create table raw.biosample_attributes as
+            create or replace table raw.biosample_attributes as
             select *
             from read_csv(
                 ?,
@@ -143,7 +146,7 @@ def main():
 
         # BioProject -----------------------------------
         bioproject_query = """
-            create table raw.bioproject as
+            create or replace table raw.bioproject as
             select *
             from read_csv(
                 ?,
@@ -182,7 +185,7 @@ def main():
 
         # SRA -----------------------------------
         sra_query = """
-            create table raw.sra as
+            create or replace table raw.sra as
             select *
             from read_csv(
                 ?,
