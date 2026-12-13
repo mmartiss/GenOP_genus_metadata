@@ -9,15 +9,15 @@ import duckdb
 def main():
     
     parser = argparse.ArgumentParser(
-        description = "Import GTDB metadata into DB"
+        description = "Import ProGenomes4 metadata into DB"
     )
     
     parser.add_argument("--db", default = "database/genop.duckdb")
 
     parser.add_argument("--ani", default = "data/progenomes4/pg4_ANI_clustering.tsv.gz")
     parser.add_argument("--consensus", default = "data/progenomes4/pg4_consensus_gtdb_taxonomy_per_ani_cluster.tsv.gz")
-    parser.add_argument("--excluded", default = "data/progenomes4/pg4_excluded_genomes.tsv.gz")
-    parser.add_argument("--important", default = "data/progenomes4/pg4_important_strains.tsv.gz")
+    parser.add_argument("--excluded", default = "data/progenomes4/pg4_excluded_genomes.txt.gz")
+    parser.add_argument("--important", default = "data/progenomes4/pg4_highly_important_strains.tsv.gz")
     parser.add_argument("--ncbi", default = "data/progenomes4/pg4_ncbi_taxonomy.tsv.gz")
     parser.add_argument("--represent", default = "data/progenomes4/pg4_representatives_for_each_ANI_cluster.tsv.gz")
 
@@ -57,69 +57,134 @@ def main():
 
     print(f"[INFO] Limit: {args.limit}")
 
+    
     #--------------------------------------------------
     # Query
 
+    tables = [
+        (
+            "pg4_ani",
+            ani_path,
+            False,
+            ["ani_cluster_id", "assembly_accessions"]
+        ),
+        (
+            "pg4_consensus_tax",
+            consens_path,
+            True,
+            ["ANI_pg4_cluster_id", "short_assignment", "long_assignment"]
+        ),
+        (
+            "pg4_excluded_genomes",
+            excluded_path,
+            False,
+            ["assembly_accession"]
+        ),
+        (
+            "pg4_important_strains",
+            important_path,
+            False,
+            ["assembly_accession"]
+        ),
+        (
+            "pg4_ncbi_tax",
+            ncbi_path,
+            False,
+            ["assembly_accession", "ncbi_taxid"]
+        ),
+        (
+            "pg4_representatives",
+            represent_path,
+            False,
+            ["ani_cluster_id", "assembly_accession"]
+        )
+    ]
+
     con = duckdb.connect(str(db_path))
 
-    table_names = ["pg4_consensus_tax", "pg4_excluded_genomes", "pg4_important_strains", "pg4_ncbi_tax", "pg4_representatives"]i
-    path_count = 1 # Skip DB path
+    try:
 
-    for table in table_names:
-        try:
+        con.execute("BEGIN TRANSACTION")
+
+        for table, path, header, columns in tables:
+
+            column_definitions = ", ".join(
+                f"'{column}': 'VARCHAR'"
+                for column in columns
+            )
+
+            header_value = str(header).lower()
+
+            extra_options = ""
+
+            if table == "pg4_ani":
+                extra_options = """
+                    , max_line_size = 8388608
+                    , buffer_size = 33554432
+                """
+
             query = f"""
                 create table raw.{table} as
                 select *
                 from read_csv(
                     ?,
                     delim = '\t',
-                    header = true,
-                    all_varchar = true
-                ) 
+                    header = {header_value},
+                    auto_detect = false,
+                    columns = {{{column_definitions}}}
+                    {extra_options}
+                )
             """
-            params = [str(path_list[path_count])]
+
+            params = [str(path)]
 
             if args.limit is not None:
-                query += " Limit ?"
+                query += " LIMIT ?"
                 params.append(args.limit)
-            
-            print(f"[INFO] Importing {path_list[path_count]}")
+
+            print(f"[INFO] Importing {path}")
+            print(f"[INFO] Target table: raw.{table}")
 
             con.execute(query, params)
-            
+
+            # Check rows
+
             row_count = con.execute(f"""
                 select count(*)
                 from raw.{table}
             """).fetchone()[0]
 
-            column_count = con.execute(f"""
+            # Check columns
+
+            column_count = con.execute("""
                 select count(*)
                 from information_schema.columns
                 where table_schema = 'raw'
-                and table_name = '{table}'
-            """).fetchone()[0]
+                and table_name = ?
+            """, [table]).fetchone()[0]
 
             print(f"[INFO] Rows: {row_count:,}")
             print(f"[INFO] Columns: {column_count}")
-            
-            con.execute("COMMIT")
-        except Exception:
-            con.execute("ROLLBACK")
-            print(f"[ERROR] {table} import failed. Changes rolled back."
-            raise
+            print()
 
-        path_count+=1
+        con.execute("COMMIT")
+
+    except Exception:
+
+        con.execute("ROLLBACK")
+
+        print("[ERROR] ProGenomes4 import failed.")
+        print("[ERROR] Changes rolled back.")
+
+        raise
 
     finally:
+
         con.close()
 
-    print("[DONE] ProGenomes4 imported successfuly")
+    print("[DONE] ProGenomes4 imported successfully")
 
 
 if __name__ == "__main__":
     main()
 
-
-
-                                   
-    
