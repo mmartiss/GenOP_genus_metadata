@@ -180,10 +180,50 @@ def main():
         print(f"[INFO] Biosample Columns: {column_count}")
 
 
+        # SRA -----------------------------------
+        sra_query = """
+            create table raw.sra as
+            select *
+            from read_csv(
+                ?,
+                delim = '\t',
+                header = true,
+                all_varchar = true
+            ) 
+        """
+
+        sra = [str(sra_path)]
+
+        if args.limit is not None:
+            query += " Limit ?"
+            sra.append(args.limit)
+
+        print("[INFO] Importing SRA metadata")
+
+        con.execute(sra_query, sra)
+        
+        # Check
+        row_count = con.execute("""
+            select count(*)
+            from raw.sra
+        """).fetchone()[0]
+
+        column_count = con.execute("""
+            select count(*)
+            from information_schema.columns
+            where table_schema = 'raw'
+            and table_name = 'sra'
+        """).fetchone()[0]
+
+        print(f"[INFO] SRA Rows: {row_count:,}")
+        print(f"[INFO] SRA Columns: {column_count}")
+
+
+
     finally:
         con.close()
 
-    print("[DONE] GDTB imported successfuly")
+    print("[DONE] NCBI imported successfuly")
 
 
 if __name__ == "__main__":
