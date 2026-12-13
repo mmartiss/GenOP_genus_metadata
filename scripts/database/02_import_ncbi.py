@@ -63,10 +63,9 @@ def main():
     con = duckdb.connect(str(db_path))
 
     try:
-         
-    # Maybe come back to this, idk if its okay to use a placeholder
-        query = """
-            create table raw.gtdb as
+        # BioSample
+        biosample_query = """
+            create table raw.biosample as
             select *
             from read_csv(
                 ?,
@@ -76,32 +75,31 @@ def main():
             ) 
         """
 
-        params = [str(input_path)]
+        biosample = [str(biosample_path)]
 
         if args.limit is not None:
             query += " Limit ?"
-            params.append(args.limit)
+            biosample.append(args.limit)
 
+        print("[INFO] Importing BioSample metadata")
 
-        print("[INFO] Importing GTDB metadata")
-
-        con.execute(query, params)
+        con.execute(biosample_query, biosample)
         
         # Check
         row_count = con.execute("""
             select count(*)
-            from raw.gtdb
+            from raw.biosample
         """).fetchone()[0]
 
         column_count = con.execute("""
             select count(*)
             from information_schema.columns
             where table_schema = 'raw'
-            and table_name = 'gtdb'
+            and table_name = 'biosample'
         """).fetchone()[0]
 
-        print(f"[INFO] Rows: {row_count:,}")
-        print(f"[INFO] Columns: {column_count}")
+        print(f"[INFO] Biosample Rows: {row_count:,}")
+        print(f"[INFO] Biosample Columns: {column_count}")
 
     finally:
         con.close()
