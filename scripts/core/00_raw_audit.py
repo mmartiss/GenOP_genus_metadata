@@ -4,12 +4,13 @@ DISCLAIMER: AI written
 
 Read-only DuckDB RAW audit for GenOP. Requires Python 3.9+ and duckdb.
 
-Example: python scripts/audit_raw.py --db data/genop.duckdb --out logs/audit
+Example: python scripts/core/00_raw_audit.py --db data/genop.duckdb --out logs/audit
 """
 import argparse
 import csv
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -106,11 +107,17 @@ def key_rows(table, col, kind, schema):
     considered valid tokens. No GCA/GCF equivalence is inferred.
     """
     tbl = f'{qi(schema)}.{qi(table)}'
-    # Split on separators used by accession lists, including DuckDB LIST casts.
+    # Projection UNNEST avoids a correlated lateral join on long source cells.
     split = f"regexp_split_to_array(coalesce({valid(col)}, ''), {qs(SEPARATORS)})"
-    return (f'SELECT {norm("token", kind)} AS key FROM {tbl}, '
-            f'UNNEST({split}) AS u(token) '
+    return (f'SELECT {norm("token", kind)} AS key FROM '
+            f'(SELECT unnest({split}) AS token FROM {tbl}) AS tokens '
             f'WHERE regexp_full_match(upper(token), {qs(PATTERNS[kind])})')
+
+
+def contains_token(col, kind):
+    """Test for a complete valid token without expanding or joining a list."""
+    pattern = f'(?:^|{SEPARATORS})(?:{PATTERNS[kind]})(?:$|{SEPARATORS})'
+    return f"regexp_matches(upper(coalesce({valid(col)}, '')), {qs(pattern)})"
 
 
 def choose(cols, kind, table, src):
@@ -140,8 +147,9 @@ def main():
     p.add_argument('--expect', action='append', default=[], metavar='TABLE=ROWS', help='Expected raw row count; repeat as needed')
     p.add_argument('--all-distinct', action='store_true', help='Exact distinct counts for non-ID columns as well (slower)')
     p.add_argument('--duplicate-limit', type=int, default=25, help='Maximum duplicate examples per ID column')
-    p.add_argument('--threads', type=int, default=4)
-    p.add_argument('--memory-limit', default=None, help='DuckDB memory limit, e.g. 4GB')
+    p.add_argument('--threads', type=int, default=2)
+    p.add_argument('--memory-limit', default='4GB', help='DuckDB memory limit, e.g. 4GB')
+    p.add_argument('--temp-directory', type=Path, help='Parent directory for temporary DuckDB spill files (default: report directory)')
     p.add_argument('--fail-on-warning', action='store_true', help='Return exit code 1 if warnings were recorded')
     args = p.parse_args()
     if not args.db.is_file():
@@ -170,11 +178,18 @@ def main():
         print(f'[WARN] {msg}', flush=True)
     def log(msg):
         print(f'[INFO] {msg}', flush=True)
-    con = duckdb.connect(str(args.db), read_only=True)
+    temp_parent = (args.temp_directory or args.out).resolve()
+    temp_parent.mkdir(parents=True, exist_ok=True)
+    spill = tempfile.TemporaryDirectory(prefix='genop_audit_', dir=temp_parent)
+    con = None
     try:
+        con = duckdb.connect(str(args.db), read_only=True)
+        con.execute(f'SET temp_directory = {qs(spill.name)}')
+        con.execute('SET preserve_insertion_order = false')
         con.execute(f'SET threads = {args.threads}')
         if args.memory_limit:
             con.execute(f'SET memory_limit = {qs(args.memory_limit)}')
+        log(f'Resources: threads={args.threads}; memory_limit={args.memory_limit}; spill={spill.name}')
         tables = [r[0] for r in con.execute('''SELECT table_name FROM information_schema.tables
             WHERE table_catalog = current_database() AND table_schema = ? AND table_type = 'BASE TABLE'
             ORDER BY table_name''', [args.schema]).fetchall()]
@@ -279,6 +294,7 @@ def main():
             log(f'GTDB baseline: {genomes:,} distinct genomes')
             con.execute('CREATE TEMP TABLE audit_links AS SELECT DISTINCT genome, biosample, bioproject, assembly_alias FROM audit_gtdb WHERE genome IS NOT NULL')
             con.execute('CREATE TEMP TABLE audit_hits (source VARCHAR, role VARCHAR, mode VARCHAR, genome VARCHAR)')
+            con.execute('DROP TABLE audit_gtdb')
             for table in tables:
                 if table in baselines:
                     continue
@@ -290,16 +306,13 @@ def main():
                     log(f'Identifier audit: {table}.{c} ({k})')
                     con.execute('CREATE OR REPLACE TEMP TABLE audit_keys AS ' + key_rows(table, c, k, args.schema))
                     occ, unique = con.execute('SELECT count(*), count(DISTINCT key) FROM audit_keys').fetchone()
-                    # Count present source cells that contain no recognized token.
-                    pattern = qs(PATTERNS[k])
-                    separators = qs(SEPARATORS)
-                    bad = con.execute(f'''SELECT count(*) FROM {tbl} WHERE {valid(c)} IS NOT NULL AND
-                        NOT EXISTS (SELECT 1 FROM UNNEST(regexp_split_to_array({valid(c)}, {separators})) AS u(token)
-                            WHERE regexp_full_match(upper(token), {pattern}))''').fetchone()[0]
+                    # No correlated UNNEST: test token boundaries directly.
+                    bad = con.execute(f'SELECT count(*) FROM {tbl} WHERE {valid(c)} IS NOT NULL AND NOT {contains_token(c, k)}').fetchone()[0]
                     key_stats.append([table, c, k, occ, unique, occ-unique, bad])
                     if bad:
                         warn(f'{table}.{c}: {bad:,} nonmissing source cells contain no recognized {k} token')
                     if k == 'sra_run':
+                        con.execute('DROP TABLE audit_keys')
                         continue  # GTDB has no SRA-run baseline
                     for mode in (['exact','versionless','explicit_alias'] if k == 'assembly' else ['exact']):
                         gcol = ('assembly_alias' if mode == 'explicit_alias' else 'genome') if k == 'assembly' else k
@@ -315,23 +328,25 @@ def main():
                         overlap.append([sources[table],table,c,k,mode,base_keys,target_keys,matched_keys,base_keys-matched_keys,target_keys-matched_keys,genomes,eligible,matched_genomes,ratio(matched_genomes,genomes),ratio(matched_genomes,eligible)])
                         con.execute(f'''INSERT INTO audit_hits SELECT DISTINCT {qs(sources[table])}, {qs(k)}, {qs(mode)}, g.genome
                             FROM audit_links g JOIN audit_target t ON {gexpr} = t.key''')
+                        con.execute('DROP TABLE audit_target')
+                    con.execute('DROP TABLE audit_keys')
                 # ANI-specific membership checks (all recognized assembly tokens per cluster).
                 cluster = choose(names[table], 'ani_cluster', table, sources[table])
                 assembly = choose(names[table], 'assembly', table, sources[table])
                 if sources[table] == 'pG4' and cluster and assembly:
                     sep = qs(SEPARATORS)
-                    con.execute(f'''CREATE OR REPLACE TEMP TABLE audit_ani AS SELECT {valid(cluster)} AS cluster_id,
-                        {norm('token','assembly')} AS assembly FROM {tbl},
-                        UNNEST(regexp_split_to_array(coalesce({valid(assembly)},''), {sep})) AS u(token)
+                    con.execute(f'''CREATE OR REPLACE TEMP TABLE audit_ani AS
+                        SELECT cluster_id, {norm('token','assembly')} AS assembly
+                        FROM (SELECT {valid(cluster)} AS cluster_id,
+                            unnest(regexp_split_to_array(coalesce({valid(assembly)},''), {sep})) AS token
+                            FROM {tbl}) AS tokens
                         WHERE regexp_full_match(upper(token), {qs(PATTERNS['assembly'])})''')
                     members, assemblies, clusters, pairs, missing_cluster = con.execute('''SELECT count(*), count(DISTINCT assembly),
                         count(DISTINCT cluster_id), count(DISTINCT (cluster_id, assembly)) FILTER (WHERE cluster_id IS NOT NULL),
                         count(*) FILTER (WHERE cluster_id IS NULL) FROM audit_ani''').fetchone()
                     multi = con.execute('''SELECT count(*) FROM (SELECT assembly FROM audit_ani WHERE cluster_id IS NOT NULL
                         GROUP BY assembly HAVING count(DISTINCT cluster_id)>1)''').fetchone()[0]
-                    empty_clusters = con.execute(f'''SELECT count(*) FROM {tbl} WHERE {valid(cluster)} IS NOT NULL AND NOT EXISTS
-                        (SELECT 1 FROM UNNEST(regexp_split_to_array(coalesce({valid(assembly)},''), {sep})) AS u(token)
-                         WHERE regexp_full_match(upper(token), {qs(PATTERNS['assembly'])}))''').fetchone()[0]
+                    empty_clusters = con.execute(f'SELECT count(*) FROM {tbl} WHERE {valid(cluster)} IS NOT NULL AND NOT {contains_token(assembly, "assembly")}').fetchone()[0]
                     matched = con.execute('''SELECT count(DISTINCT a.assembly) FROM audit_ani a JOIN audit_links g ON a.assembly=g.genome WHERE a.cluster_id IS NOT NULL''').fetchone()[0]
                     duplicate_pairs = members-missing_cluster-pairs
                     ani_stats.append([table,cluster,assembly,counts[table],clusters,members,assemblies,pairs,duplicate_pairs,missing_cluster,empty_clusters,multi,matched,ratio(matched,genomes)])
@@ -340,6 +355,7 @@ def main():
                     if args.duplicate_limit:
                         ani_duplicates.extend([table,*r] for r in con.execute(f'''SELECT cluster_id, assembly, count(*) AS n FROM audit_ani WHERE cluster_id IS NOT NULL
                             GROUP BY 1,2 HAVING count(*)>1 ORDER BY n DESC, cluster_id, assembly LIMIT {args.duplicate_limit}''').fetchall())
+                    con.execute('DROP TABLE audit_ani')
             for s,k,m,n in con.execute('SELECT source, role, mode, count(DISTINCT genome) FROM audit_hits GROUP BY 1,2,3 ORDER BY 1,2,3').fetchall():
                 coverage.append([s,k,m,n,genomes,ratio(n,genomes)])
             for s in sorted({r[0] for r in overlap}):
@@ -385,7 +401,11 @@ def main():
         log(f'Reports written to {args.out}; warnings: {len(warnings)}')
         return int(bool(warnings) and args.fail_on_warning)
     finally:
-        con.close()
+        try:
+            if con is not None:
+                con.close()
+        finally:
+            spill.cleanup()
 
 
 if __name__ == '__main__':
@@ -394,3 +414,4 @@ if __name__ == '__main__':
     except (RuntimeError, OSError) as exc:
         print(f'[ERROR] {exc}', file=sys.stderr)
         sys.exit(2)
+
