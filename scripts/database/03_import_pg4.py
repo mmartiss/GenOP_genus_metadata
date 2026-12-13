@@ -30,26 +30,39 @@ def main():
     # Checks
 
     db_path = Path(args.db)
-    input_path = Path(args.input)
+    ani_path = Path(args.ani)
+    consens_path = Path(args.consensus)
+    excluded_path = Path(args.excluded)
+    important_path = Path(args.important)
+    ncbi_path = Path(args.ncbi)
+    represent_path = Path(args.represent)
 
-
-    if not db_path.is_file():
-        raise FileNotFoundError(db_path)
-
-    if not input_path.is_file():
-        raise FileNotFoundError(input_path)
+    path_list = [db_path, ani_path, consens_path, excluded_path, important_path, ncbi_path, represent_path]
+    
+    for path in path_list:
+        if not path.is_file():
+            raise FileNotFoundError(path)
 
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be greater than zero")
     
     print(f"[INFO] Database: {db_path}")
-    print(f"[INFO] Input: {input_path}")
+    
+    print(f"[INFO] ANI: {ani_path}")
+    print(f"[INFO] Concensus: {consens_path}")
+    print(f"[INFO] Excluded: {excluded_path}")
+    print(f"[INFO] Important: {important_path}")
+    print(f"[INFO] NCBI tax: {ncbi_path}")
+    print(f"[INFO] Representatives: {represent_path}")
+
     print(f"[INFO] Limit: {args.limit}")
 
     #--------------------------------------------------
     # Query
 
     con = duckdb.connect(str(db_path))
+
+    path_list.remove(db_path)
 
     try:
          
