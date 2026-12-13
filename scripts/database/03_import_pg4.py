@@ -62,7 +62,9 @@ def main():
 
     con = duckdb.connect(str(db_path))
 
-    table_names = ["pg4_consensus_tax", "pg4_excluded_genomes", "pg4_important_strains", "pg4_ncbi_tax", "pg4_representatives"]
+    table_names = ["pg4_consensus_tax", "pg4_excluded_genomes", "pg4_important_strains", "pg4_ncbi_tax", "pg4_representatives"]i
+    path_count = 1 # Skip DB path
+
     for table in table_names:
         try:
             
@@ -76,7 +78,11 @@ def main():
                     all_varchar = true
                 ) 
             """
+            params = [str(path_list[path_count])]
 
+            if args.limit is not None:
+                query += " Limit ?"
+                params.append(args.limit)
 
     try:
          
