@@ -2,6 +2,9 @@
 
 # Importing ProGenomes4 data into raw schema
 
+# USAGE
+# python scripts/database/03_import_pg4.py --db database/genop_test.duckdb --limit 1000
+
 import argparse
 from pathlib import Path
 import duckdb
@@ -119,7 +122,7 @@ def main():
 
             if table == "pg4_ani":
                 extra_options = """
-                    , max_line_size = 8388608
+                    , max_line_size = 10000000
                     , buffer_size = 33554432
                 """
 
