@@ -62,7 +62,21 @@ def main():
 
     con = duckdb.connect(str(db_path))
 
-    path_list.remove(db_path)
+    table_names = ["pg4_consensus_tax", "pg4_excluded_genomes", "pg4_important_strains", "pg4_ncbi_tax", "pg4_representatives"]
+    for table in table_names:
+        try:
+            
+            query = f"""
+                create table raw.{table} as
+                select *
+                from read_csv(
+                    ?,
+                    delim = '\t',
+                    header = true,
+                    all_varchar = true
+                ) 
+            """
+
 
     try:
          
