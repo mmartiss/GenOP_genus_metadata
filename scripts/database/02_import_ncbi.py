@@ -9,12 +9,15 @@ import duckdb
 def main():
     
     parser = argparse.ArgumentParser(
-        description = "Import GTDB metadata into DB"
+        description = "Import NCBI metadata into DB. BioSample, BioSample attributes, BioProject, SRA"
     )
     
     parser.add_argument("--db", default = "database/genop.duckdb")
 
-    parser.add_argument("--input", default = "data/gtdb/bac120_metadata.tsv.gz")
+    parser.add_argument("--biosample", default = "data/ncbi/biosample.tsv")
+    parser.add_argument("--biosample_att", default = "data/ncbi/biosample_attributes.tsv")
+    parser.add_argument("--bioproject", default = "data/ncbi/bioproject.tsv")
+    parser.add_argument("--sra", default = "data/ncbi/sra.tsv")
 
     parser.add_argument("--limit", type = int, default = None)
 
