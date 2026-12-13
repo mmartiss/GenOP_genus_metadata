@@ -27,20 +27,34 @@ def main():
     # Checks
 
     db_path = Path(args.db)
-    input_path = Path(args.input)
-
+    biosample_path = Path(args.biosample)
+    biosample_att_path = Path(args.biosample_att)
+    bioproject_path = Path(args.bioproject)
+    sra_path = Path(args.sra)
 
     if not db_path.is_file():
         raise FileNotFoundError(db_path)
 
-    if not input_path.is_file():
-        raise FileNotFoundError(input_path)
+    if not biosample_path.is_file():
+        raise FileNotFoundError(biosample_path)
+
+    if not biosample_att_path.is_file():
+        raise FileNotFoundError(biosample_att_path)
+
+    if not bioproject_path.is_file():
+        raise FileNotFoundError(bioproject_path)
+
+    if not sra_path.is_file():
+        raise FileNotFoundError(sra_path)
 
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit must be greater than zero")
     
     print(f"[INFO] Database: {db_path}")
-    print(f"[INFO] Input: {input_path}")
+    print(f"[INFO] BioSample: {biosample_path}")
+    print(f"[INFO] BioSample attributes: {biosample_att_path}")
+    print(f"[INFO] BioProject: {bioproject_path}")
+    print(f"[INFO] SRA: {sra_path}")
     print(f"[INFO] Limit: {args.limit}")
 
     #--------------------------------------------------
