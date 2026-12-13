@@ -14,7 +14,13 @@ def main():
     
     parser.add_argument("--db", default = "database/genop.duckdb")
 
-    parser.add_argument("--input", default = "data/gtdb/bac120_metadata.tsv.gz")
+    parser.add_argument("--ani", default = "data/progenomes4/pg4_ANI_clustering.tsv.gz")
+    parser.add_argument("--consensus", default = "data/progenomes4/pg4_consensus_gtdb_taxonomy_per_ani_cluster.tsv.gz")
+    parser.add_argument("--excluded", default = "data/progenomes4/pg4_excluded_genomes.tsv.gz")
+    parser.add_argument("--important", default = "data/progenomes4/pg4_important_strains.tsv.gz")
+    parser.add_argument("--ncbi", default = "data/progenomes4/pg4_ncbi_taxonomy.tsv.gz")
+    parser.add_argument("--represent", default = "data/progenomes4/pg4_representatives_for_each_ANI_cluster.tsv.gz")
+
 
     parser.add_argument("--limit", type = int, default = None)
 
