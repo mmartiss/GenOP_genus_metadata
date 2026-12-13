@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# Importing GTDB data into raw schema
+# Importing NCBI data into raw schema
 
 import argparse
 from pathlib import Path
@@ -98,11 +98,11 @@ def main():
             and table_name = 'biosample'
         """).fetchone()[0]
 
-        print(f"[INFO] Biosample Rows: {row_count:,}")
-        print(f"[INFO] Biosample Columns: {column_count}")
+        print(f"[INFO] BioSample Rows: {row_count:,}")
+        print(f"[INFO] BioSample Columns: {column_count}")
 
 
-        # BioSample Attirbutes -----------------------
+        # BioSample Atributes -----------------------
         biosample_att_query = """
             create table raw.biosample_attributes as
             select *
@@ -137,8 +137,8 @@ def main():
             and table_name = 'biosample_attributes'
         """).fetchone()[0]
 
-        print(f"[INFO] Biosample Attributes Rows: {row_count:,}")
-        print(f"[INFO] Biosample Attributes Columns: {column_count}")
+        print(f"[INFO] BioSample Attributes Rows: {row_count:,}")
+        print(f"[INFO] BioSample Attributes Columns: {column_count}")
 
 
         # BioProject -----------------------------------
@@ -166,18 +166,18 @@ def main():
         # Check
         row_count = con.execute("""
             select count(*)
-            from raw.biosample
+            from raw.bioproject
         """).fetchone()[0]
 
         column_count = con.execute("""
             select count(*)
             from information_schema.columns
             where table_schema = 'raw'
-            and table_name = 'biosample'
+            and table_name = 'bioproject'
         """).fetchone()[0]
 
-        print(f"[INFO] Biosample Rows: {row_count:,}")
-        print(f"[INFO] Biosample Columns: {column_count}")
+        print(f"[INFO] BioProject Rows: {row_count:,}")
+        print(f"[INFO] BioProject Columns: {column_count}")
 
 
         # SRA -----------------------------------
@@ -223,7 +223,7 @@ def main():
     finally:
         con.close()
 
-    print("[DONE] NCBI imported successfuly")
+    print("[DONE] NCBI imported successfully")
 
 
 if __name__ == "__main__":
