@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-
+"""Build core.gtdb from an existing raw GTDB table in DuckDB."""
 import argparse
 from pathlib import Path
 import sys
@@ -16,18 +16,59 @@ TEXT = """gtdb_genome_representative gtdb_type_designation_ncbi_taxa
     ncbi_assembly_name ncbi_assembly_level ncbi_assembly_type
     ncbi_genome_category ncbi_genome_representation ncbi_refseq_category
     ncbi_type_material_designation ncbi_isolation_source ncbi_country
-    ncbi_lat_lon ncbi_date ncbi_seq_rel_date ncbi_submitter ncbi_taxonomy_unfiltered
+    ncbi_lat_lon ncbi_date ncbi_seq_rel_date ncbi_submitter
     ncbi_wgs_master checkm2_model""".split()
 INT = """genome_size contig_count scaffold_count n50_contigs n50_scaffolds
     l50_contigs l50_scaffolds longest_contig longest_scaffold
     ambiguous_bases coding_bases gc_count total_gap_length protein_count
-    ssu_count lsu_23s_count lsu_5s_count trna_count trna_aa_count
-    trna_selenocysteine_count ncbi_taxid ncbi_species_taxid""".split()
+    ncbi_taxid""".split()
 FLOAT = """gc_percentage coding_density checkm_completeness checkm_contamination
     checkm_strain_heterogeneity checkm2_completeness checkm2_contamination
     mean_contig_length mean_scaffold_length""".split()
 BOOL = """gtdb_representative gtdb_type_species_of_genus
     mimag_high_quality mimag_medium_quality mimag_low_quality""".split()
+
+
+# Explicit output order, independent of raw order or data type.
+OUTPUT_GROUPS = (
+    # Genome and assembly identifiers, then sample/project identifiers.
+    "gtdb_accession assembly_accession source_assembly_accession "
+    "ncbi_genbank_assembly_accession gtdb_genome_representative ncbi_wgs_master "
+    "biosample bioproject ncbi_taxid",
+    # Taxonomy and organism identity.
+    "gtdb_taxonomy gtdb_domain gtdb_phylum gtdb_class gtdb_order "
+    "gtdb_family gtdb_genus gtdb_species ncbi_taxonomy ncbi_domain "
+    "ncbi_phylum ncbi_class ncbi_order ncbi_family ncbi_genus "
+    "ncbi_organism_name species_match ncbi_strain_identifiers ncbi_isolate",
+    # Representatives and type material.
+    "gtdb_representative gtdb_type_species_of_genus "
+    "gtdb_type_designation_ncbi_taxa gtdb_type_designation_ncbi_taxa_sources "
+    "ncbi_type_material_designation",
+    # Assembly identity, category and provenance.
+    "ncbi_assembly_name ncbi_assembly_level ncbi_assembly_type "
+    "ncbi_genome_category ncbi_genome_representation ncbi_refseq_category",
+    # Genome composition and assembly metrics.
+    "genome_size gc_count gc_percentage ambiguous_bases coding_bases "
+    "coding_density protein_count total_gap_length contig_count n50_contigs "
+    "l50_contigs longest_contig mean_contig_length scaffold_count "
+    "n50_scaffolds l50_scaffolds longest_scaffold mean_scaffold_length",
+    # Genome quality.
+    "checkm2_completeness checkm2_contamination checkm2_model "
+    "checkm_completeness checkm_contamination checkm_strain_heterogeneity "
+    "mimag_high_quality mimag_medium_quality mimag_low_quality",
+    # Ecology, geography and submission metadata.
+    "ncbi_isolation_source ncbi_country ncbi_lat_lon ncbi_date "
+    "ncbi_seq_rel_date ncbi_submitter",
+)
+OUTPUT_ORDER = " ".join(OUTPUT_GROUPS).split()
+
+# These columns must not reappear even with --keep-all.
+EXCLUDED = {"ncbi_species_taxid", "ncbi_species", "species_match_status",
+            "ncbi_taxonomy_unfiltered", "species_match_value"}
+
+
+def excluded(name):
+    return name in EXCLUDED or any(token in name for token in ("ssu", "lsu", "trna"))
 
 
 def qi(s):
@@ -118,7 +159,8 @@ def build(con, source, keep_all):
     # Optional: retain other columns, but never override canonical/derived names.
     if keep_all:
         for key, (actual, dtype) in cols.items():
-            if key not in used and key not in fields and key not in derived:
+            if (key not in used and key not in fields and key not in derived
+                    and not excluded(key)):
                 fields[key] = clean(actual, free_text=True) if dtype == 'VARCHAR' else qi(actual)
                 used.add(key)
 
@@ -146,6 +188,14 @@ def build(con, source, keep_all):
     ranks = ',\n'.join(f'{rank(prefix + "_taxonomy", letter)} AS {prefix}_{name}'
                         for prefix in ('gtdb', 'ncbi')
                         for letter, name in RANKS.items())
+    # ncbi_species is an intermediate expression only, never persisted.
+    # Explicit projection also prevents intermediate fields leaking to core.
+    available = set(fields) | (derived - EXCLUDED)
+    ordered = [name for name in OUTPUT_ORDER if name in available]
+    ordered += [name for name in fields if name not in ordered and not excluded(name)]
+    if set(ordered) != available or len(ordered) != len(set(ordered)):
+        raise ValueError('Output column order is incomplete or contains duplicates.')
+    projection = ',\n'.join(qi(name) for name in ordered)
     # Do not remove GTDB suffixes or assembly version numbers.
     # Unnamed species ranks are not evidence of a true taxonomy mismatch.
     unknown = r'(^|[[:space:]])(sp\.?|spp\.?|bacterium|archaeon|uncultured|unclassified|unidentified)([[:space:]]|$)'
@@ -170,15 +220,16 @@ def build(con, source, keep_all):
                     OR lower(ncbi_species) IN ('na','n/a','none','unknown','null')
                     OR regexp_matches(lower(gtdb_species), '{unknown}')
                     OR regexp_matches(lower(ncbi_species), '{unknown}')
-                    THEN 'missing_species'
+                    THEN 0
                 WHEN lower(regexp_replace(gtdb_species, '[[:space:]]+', ' ', 'g'))
-                   = lower(regexp_replace(ncbi_species, '[[:space:]]+', ' ', 'g')) THEN 'match'
-                ELSE 'mismatch'
-            END AS species_match_status
+                   = lower(regexp_replace(ncbi_species, '[[:space:]]+', ' ', 'g')) THEN 1
+                ELSE 0
+            END AS species_match_value
             FROM ranked
         )
-        SELECT *, CAST(species_match_status = 'match' AS UTINYINT) AS species_match
-        FROM compared
+        SELECT {projection}
+        FROM (SELECT *, CAST(species_match_value AS UTINYINT) AS species_match
+              FROM compared)
     """)
     count, distinct, missing = con.execute('''SELECT count(*),
         count(DISTINCT gtdb_accession), count(*) FILTER (WHERE gtdb_accession IS NULL)
@@ -187,17 +238,18 @@ def build(con, source, keep_all):
         raise ValueError(f'Validation failed: raw={count_raw}, core={count}, '
                          f'distinct accessions={distinct}, missing={missing}')
     print(f'[OK] core.gtdb: {count:,} rows; all GTDB accessions unique.')
-    print('[INFO] Species comparison:')
-    for status, n in con.execute('''SELECT species_match_status, count(*)
+    print(f'[INFO] Output columns: {len(ordered)}')
+    print('[INFO] Species comparison (0 includes missing species):')
+    for flag, n in con.execute('''SELECT species_match, count(*)
             FROM core.gtdb GROUP BY 1 ORDER BY 1''').fetchall():
-        print(f'  {status}: {n:,} ({100*n/count:.2f}%)')
+        print(f'  {flag}: {n:,} ({100*n/count:.2f}%)')
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--db', required=True, type=Path)
     p.add_argument('--source', help='Raw table name; auto-detected if unique')
-    p.add_argument('--keep-all', action='store_true', help='Keep extra raw columns')
+    p.add_argument('--keep-all', action='store_true', help='Keep extra raw columns except explicitly excluded fields')
     args = p.parse_args()
     if not args.db.is_file():
         p.error(f'Database does not exist: {args.db}')
