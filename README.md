@@ -1,4 +1,28 @@
-# Building `core` schema pG4 tables:
+# Workflow for building metadata DB (GTDB, NCBI, pG4)
+
+> [!DISCLAMER]
+> This is not finished. Snakemake does not work yet. Only the scripts. 
+
+## Structure
+
+scripts/
+├── download/                      # 1. Data downloading
+│   ├── 00_download_gtdb.sh
+│   ├── 01_download_progenomes.sh
+│   ├── 02_download_ncbi.py
+│   └── README.md
+├── raw_DB/                        # 2. Raw database initialization & import
+│   ├── 00_init_db.py
+│   ├── 01_import_gtdb.py
+│   ├── 02_import_ncbi.py
+│   └── 03_import_pg4.py
+└── core_DB/                       # 3. Data auditing & cleaning
+    ├── 00_raw_audit.py
+    ├── 01_clean_gtdb.py
+    ├── 02_clean_ncbi.py
+    └── 03_clean_pg4.py
+
+### Building `core` schema pG4 tables:
 
 '''
 python scripts/core_DB/03_clean_pg4.py --db database/genop.duckdb
