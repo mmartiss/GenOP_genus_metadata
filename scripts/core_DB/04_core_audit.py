@@ -45,6 +45,8 @@ def main():
     p.add_argument('--db', default=Path('database/genop.duckdb'), type=Path)
     p.add_argument('--out', type=Path, default=Path('logs/core_validation'))
     p.add_argument('--strip-gtdb-prefix', action='store_true', help='Compare GTDB accession sets after removing only leading RS_/GB_ prefixes on both sides; keep versions.')
+    p.add_argument('--memory', default='8GB', help='DuckDB memory limit (default: 8GB)')
+    p.add_argument('--threads', type=int, default=4, help='DuckDB thread limit (default: 4)')
     args = p.parse_args()
     if not args.db.is_file():
         p.error(f'Database not found: {args.db}')
