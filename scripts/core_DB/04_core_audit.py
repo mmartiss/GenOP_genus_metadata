@@ -4,6 +4,9 @@ import argparse
 import csv
 import html
 import sys
+import tempfile
+import time
+from collections import defaultdict
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -20,6 +23,9 @@ def table(x):
 
 def key(x, alias=None):
     return (alias + '.' if alias else '') + ident(x)
+
+
+MISSING = frozenset(('', 'na', 'n/a', 'null', 'none', 'not available', 'not applicable', 'missing', 'not provided', 'unknown'))
 
 
 def valid(x):
@@ -45,19 +51,66 @@ def main():
     p.add_argument('--db', default=Path('database/genop.duckdb'), type=Path)
     p.add_argument('--out', type=Path, default=Path('logs/core_validation'))
     p.add_argument('--strip-gtdb-prefix', action='store_true', help='Compare GTDB accession sets after removing only leading RS_/GB_ prefixes on both sides; keep versions.')
-    p.add_argument('--memory', default='8GB', help='DuckDB memory limit (default: 8GB)')
-    p.add_argument('--threads', type=int, default=4, help='DuckDB thread limit (default: 4)')
+    p.add_argument('--memory', default='2GB', help='DuckDB buffer memory limit (default: 2GB; not a hard process RSS limit)')
+    p.add_argument('--threads', type=int, default=2, help='DuckDB worker threads (default: 2)')
+    p.add_argument('--temp-dir', type=Path, help='Parent directory for temporary DuckDB spill files (default: OUT/.tmp)')
+    p.add_argument('--column-batch', type=int, default=4, help='Columns per completeness scan (default: 4)')
+    p.add_argument('--quiet', action='store_true', help='Suppress per-query progress')
     args = p.parse_args()
+    if args.threads < 1 or args.column_batch < 1:
+        p.error('--threads and --column-batch must be positive')
     if not args.db.is_file():
         p.error(f'Database not found: {args.db}')
     to, co = {}, {}  # Fixed table and column contract for this schema.
-    
-    con = duckdb.connect(str(args.db), read_only=True, config={"memory_limit": args.memory, "threads": str(args.threads)})
-
-    print(f"[INFO] Memory limit: {args.memory}")
-    print(f"[INFO] Threads: {args.threads}")
-
     args.out.mkdir(parents=True, exist_ok=True)
+    scratch = args.temp_dir or args.out / '.tmp'
+    scratch.mkdir(parents=True, exist_ok=True)
+    spill = tempfile.TemporaryDirectory(prefix='genop-validation-', dir=scratch.resolve())
+    connection = duckdb.connect(str(args.db), read_only=True, config={
+        'memory_limit': args.memory, 'threads': str(args.threads),
+        'temp_directory': spill.name, 'preserve_insertion_order': 'false',
+    })
+    print(f'[INFO] DuckDB memory={args.memory}; threads={args.threads}; spill={spill.name}', flush=True)
+    print('[INFO] Database is read-only. Spill directory needs sufficient free disk space.', flush=True)
+    progress_file = args.out / 'progress.log'
+    progress_file.write_text('', encoding='utf-8')
+    status_file = args.out / 'run_status.txt'
+    status_file.write_text('RUNNING — previous full reports, if present, are not from this run.\n', encoding='utf-8')
+    (args.out / 'failed_query.sql').unlink(missing_ok=True)
+    phase = 'schema'
+    query_number = 0
+
+    def progress(msg):
+        line = f'[{time.strftime("%H:%M:%S")}] {msg}'
+        with progress_file.open('a', encoding='utf-8') as f:
+            f.write(line + '\n')
+        if not args.quiet:
+            print(line, flush=True)
+
+    class LoggedConnection:
+        def execute(self, sql):
+            nonlocal query_number
+            query_number += 1
+            short = ' '.join(sql.split())[:180]
+            (args.out / 'last_query.sql').write_text(sql + '\n', encoding='utf-8')
+            progress(f'Q{query_number:03d} | {phase} | {short}')
+            try:
+                return connection.execute(sql)
+            except Exception as e:
+                progress(f'ERROR Q{query_number:03d}: {type(e).__name__}: {e}')
+                status_file.write_text('ABORTED — see progress.log and failed_query.sql.\n', encoding='utf-8')
+                with (args.out / 'failed_query.sql').open('w', encoding='utf-8') as f:
+                    f.write(sql + '\n')
+                raise
+        def close(self):
+            connection.close()
+            spill.cleanup()
+
+    con = LoggedConnection()
+    # Preserve previous full reports until this run has completed.
+    partial = args.out / 'checks.partial.tsv'
+    with partial.open('w', encoding='utf-8', newline='') as f:
+        csv.writer(f, delimiter='\t').writerow(('status','check','count','detail'))
     catalog = {}
     for s, t, c, typ in con.execute("""SELECT table_schema, table_name, column_name, data_type
         FROM information_schema.columns WHERE table_schema IN ('raw','core')
@@ -66,7 +119,10 @@ def main():
     checks, inventory, coverage, completeness, distributions, quality, mapping = [], [], [], [], [], [], []
 
     def check(status, name, n=None, detail=''):
-        checks.append((status, name, n, detail))
+        row = (status, name, n, detail)
+        checks.append(row)
+        with partial.open('a', encoding='utf-8', newline='') as f:
+            csv.writer(f, delimiter='\t').writerow(row)
 
     def scalar(sql):
         return con.execute(sql).fetchone()[0]
@@ -144,16 +200,15 @@ def main():
         def norm(x):
             x = f'CAST({x} AS VARCHAR)'
             return f"regexp_replace({x}, '^(RS_|GB_)', '')" if normalize else x
-        # LEFT rows are counted without multiplying by many-to-many matches.
-        sql = f'''WITH l AS (SELECT {norm(a)} AS k FROM {table(lt)} WHERE {valid(a)}),
-        r AS (SELECT DISTINCT {norm(b)} AS k FROM {table(rt)} WHERE {valid(b)}),
-        lk AS (SELECT DISTINCT k FROM l)
-        SELECT (SELECT count(*) FROM {table(lt)}), (SELECT count(*) FROM l),
-               (SELECT count(*) FROM l SEMI JOIN r USING(k)),
-               (SELECT count(*) FROM r ANTI JOIN lk USING(k)),
-               (SELECT count(*) FROM lk ANTI JOIN r USING(k)),
-               (SELECT count(*) FROM r)'''
-        total, eligible, matched, extra, missing_keys, right_keys = con.execute(sql).fetchone()
+        # Execute independent narrow joins: avoid multiple hash tables in a single plan.
+        l = f'(SELECT {norm(a)} AS k FROM {table(lt)} WHERE {valid(a)})'
+        r = f'(SELECT {norm(b)} AS k FROM {table(rt)} WHERE {valid(b)})'
+        total = count(lt)
+        eligible = scalar(f'SELECT count(*) FROM {l} l')
+        matched = scalar(f'SELECT count(*) FROM {l} l SEMI JOIN {r} r USING(k)')
+        extra = scalar(f'SELECT count(DISTINCT r.k) FROM {r} r ANTI JOIN {l} l USING(k)')
+        missing_keys = scalar(f'SELECT count(DISTINCT l.k) FROM {l} l ANTI JOIN {r} r USING(k)')
+        right_keys = scalar(f'SELECT count(DISTINCT k) FROM {r} r')
         if add_coverage:
             coverage.append((label, lt, lc, rt, rc, total, eligible, matched, total-matched, pct(matched,total), pct(matched,eligible), extra))
         missing = total-matched if strict_left else eligible-matched
@@ -165,22 +220,26 @@ def main():
                 collisions = scalar(f'SELECT count(DISTINCT {x}) - count(DISTINCT {norm(x)}) FROM {table(t)} WHERE {valid(x)}')
                 check('FAIL' if collisions else 'PASS', f'{t}: accession normalization collisions', collisions)
 
+    phase = 'inventory and completeness'
     for t, cols in sorted(catalog.items()):
         n = count(t)
         inventory.append((t, n, len(cols)))
         if not t.startswith('core.'):
             continue
-        # A single aggregate scan per table, rather than one query per field.
-        expr = []
-        for c, typ in cols.items():
-            x = key(c)
-            pred = valid(x) if typ.upper().startswith(('VARCHAR','CHAR','STRING')) else f'{x} IS NOT NULL'
-            expr.append(f'count(*) FILTER (WHERE {pred})')
-        if expr:
+        # Scan a few fields at a time; large string columns must not share a wide scan.
+        items = list(cols.items())
+        for start in range(0, len(items), args.column_batch):
+            batch = items[start:start+args.column_batch]
+            expr = []
+            for c, typ in batch:
+                x = key(c)
+                pred = valid(x) if typ.upper().startswith(('VARCHAR','CHAR','STRING')) else f'{x} IS NOT NULL'
+                expr.append(f'count(*) FILTER (WHERE {pred})')
             values = con.execute(f'SELECT {", ".join(expr)} FROM {table(t)}').fetchone()
-            for (c, typ), filled in zip(cols.items(), values):
+            for (c, typ), filled in zip(batch, values):
                 completeness.append((t, c, typ, n, filled, n-filled, pct(filled,n)))
 
+    phase = 'GTDB and pG4 core keys'
     acc = col('genomes','accession',('gtdb_accession',),True)
     rawacc = col('gtdb','accession',('accession',),True)
     pgacc = col('pg4','gtdb_accession',('gtdb_accession','accession','genome_accession'),True)
@@ -193,21 +252,21 @@ def main():
     # Excluded pG4 genomes may legitimately have no ANI cluster ID; only check populated links.
     if pgcid and cid and 'pg4' in resolved and 'clusters' in resolved:
         pt, ct = resolved['pg4'], resolved['clusters']; a, b = key(pgcid), key(cid)
-        eligible, linked, distinct = con.execute(f'''SELECT count(*) FILTER (WHERE {valid('p.'+a)}),
-            count(*) FILTER (WHERE {valid('p.'+a)} AND EXISTS (SELECT 1 FROM {table(ct)} c WHERE CAST(c.{b} AS VARCHAR)=CAST(p.{a} AS VARCHAR))),
-            count(DISTINCT p.{a}) FILTER (WHERE {valid('p.'+a)}) FROM {table(pt)} p''').fetchone()
+        eligible = scalar(f'SELECT count(*) FROM {table(pt)} p WHERE {valid("p."+a)}')
+        linked = scalar(f'SELECT count(*) FROM {table(pt)} p SEMI JOIN {table(ct)} c ON p.{a}=c.{b} WHERE {valid("p."+a)}')
+        distinct = scalar(f'SELECT count(DISTINCT p.{a}) FROM {table(pt)} p WHERE {valid("p."+a)}')
         n = count(pt)
         check('FAIL' if eligible-linked else 'PASS','pG4 ANI: populated cluster IDs without parent',eligible-linked)
         check('PASS' if linked else 'WARN','pG4 ANI: genomes with valid cluster',linked,f'{linked:,}/{n:,} pG4 genomes; {distinct:,} distinct populated cluster IDs')
-        unused = scalar(f'''SELECT count(*) FROM {table(ct)} c WHERE {valid('c.'+b)} AND NOT EXISTS (SELECT 1 FROM {table(pt)} p WHERE {valid('p.'+a)} AND CAST(p.{a} AS VARCHAR)=CAST(c.{b} AS VARCHAR))''')
+        unused = scalar(f'''SELECT count(*) FROM {table(ct)} c ANTI JOIN (SELECT {a} FROM {table(pt)} WHERE {valid(a)}) p ON p.{a}=c.{b} WHERE {valid('c.'+b)}''')
         check('INFO' if unused else 'PASS','pG4 ANI: clusters without core genome',unused)
         coverage.append(('pG4 ANI membership',pt,pgcid,ct,cid,n,eligible,linked,n-linked,pct(linked,n),pct(linked,eligible),unused))
         if acc and pgacc:
             gt = resolved['genomes']; ga, pa = key(acc,'g'), key(pgacc,'p')
             gt_n = count(gt)
-            gt_linked = scalar(f'''SELECT count(*) FROM {table(gt)} g WHERE {valid(ga)} AND EXISTS (
-                SELECT 1 FROM {table(pt)} p WHERE CAST({pa} AS VARCHAR)=CAST({ga} AS VARCHAR)
-                AND {valid('p.'+a)} AND EXISTS (SELECT 1 FROM {table(ct)} c WHERE CAST(c.{b} AS VARCHAR)=CAST(p.{a} AS VARCHAR)))''')
+            gt_linked = scalar(f"""SELECT count(*) FROM {table(gt)} g SEMI JOIN (
+                SELECT p.{key(pgacc)} FROM {table(pt)} p SEMI JOIN {table(ct)} c ON p.{a}=c.{b} WHERE {valid('p.'+a)}
+                ) p ON {pa}={ga} WHERE {valid(ga)}""")
             gt_eligible = scalar(f'SELECT count(*) FROM {table(gt)} g WHERE {valid(ga)}')
             coverage.append(('GTDB genomes with pG4 ANI',gt,acc,pt,pgacc,gt_n,gt_eligible,gt_linked,gt_n-gt_linked,pct(gt_linked,gt_n),pct(gt_linked,gt_eligible),None))
         # Count core members per cluster, not global pG4 cluster sizes.
@@ -215,6 +274,7 @@ def main():
              SELECT CASE WHEN n=1 THEN '1' WHEN n<=10 THEN '2–10' WHEN n<=100 THEN '11–100' WHEN n<=1000 THEN '101–1000' ELSE '>1000' END AS bucket, count(*) FROM sizes GROUP BY 1 ORDER BY min(n)''').fetchall():
             distributions.append(('pG4 ANI core members per cluster',str(label),value))
 
+    phase = 'NCBI keys and source coverage'
     # BioProject is intentionally RAW-only. SRA runs are one-to-many per BioSample.
     gb = col('genomes','biosample',('biosample',),True)
     gp = col('genomes','bioproject',('bioproject',),True)
@@ -256,26 +316,28 @@ def main():
         def canonical(x):
             return f"CASE WHEN {valid(x)} THEN trim(CAST({x} AS VARCHAR)) ELSE NULL END"
         fields=[('gtdb_taxonomy','gtdb_taxonomy',False),('ncbi_taxonomy','ncbi_taxonomy',False),('genome_size','genome_size',True),('gc_percentage','gc_percentage',True),('biosample','ncbi_biosample',False),('bioproject','ncbi_bioproject',False)]
-        expr=[]
+        phase = 'GTDB raw/core field comparisons'
+        # One field per join limits materialized strings. Both keys retain accession versions.
         for c,r,num in fields:
             a,b='g.'+key(c),'r.'+key(r)
             if num:
                 a,b=f'try_cast({a} AS DOUBLE)',f'try_cast({b} AS DOUBLE)'
             else:
                 a,b=canonical(a),canonical(b)
-            expr.append(f'count(*) FILTER (WHERE {a} IS DISTINCT FROM {b})')
-        values=con.execute(f"SELECT {', '.join(expr)} FROM {gt} g JOIN {rt} r ON {norm_acc('g.gtdb_accession')}={norm_acc('r.accession')}").fetchone()
-        for (c,r,num),n in zip(fields,values):
+            n=scalar(f"SELECT count(*) FROM {gt} g JOIN {rt} r ON {norm_acc('g.gtdb_accession')}={norm_acc('r.accession')} WHERE {a} IS DISTINCT FROM {b}")
             check('WARN' if n else 'PASS',f'GTDB raw/core: changed {c}',n,'Differences can reflect intentional cleaning; inspect before treating as loss.')
 
+    phase = 'NCBI SRA aggregates'
     if require_columns('metadata', ('biosample','has_biosample','has_sra','sra_run_count','sra_total_spots','sra_total_bases','sra_total_size_mb')) and require_columns('sra',('biosample','run','spots','bases','size_mb')):
         mt,st = table(resolved['metadata']),table(resolved['sra'])
-        base = f"""WITH actual AS (
+        con.execute(f"""CREATE TEMP TABLE val_sra_counts AS
             SELECT biosample,count(*) AS n,sum(try_cast(spots AS HUGEINT)) AS spots,
                    sum(try_cast(bases AS HUGEINT)) AS bases,sum(try_cast(size_mb AS DOUBLE)) AS mb
-            FROM {st} WHERE {valid('biosample')} GROUP BY biosample
-        ), joined AS (SELECT m.*,coalesce(a.n,0) AS actual_n,a.spots AS actual_spots,
-                      a.bases AS actual_bases,a.mb AS actual_mb FROM {mt} m LEFT JOIN actual a USING(biosample)) """
+            FROM {st} WHERE {valid('biosample')} GROUP BY biosample""")
+        base = f"""WITH joined AS (SELECT m.has_biosample,m.has_sra,m.sra_run_count,
+                      m.sra_total_spots,m.sra_total_bases,m.sra_total_size_mb,
+                      coalesce(a.n,0) AS actual_n,a.spots AS actual_spots,
+                      a.bases AS actual_bases,a.mb AS actual_mb FROM {mt} m LEFT JOIN val_sra_counts a USING(biosample)) """
         for label,pred,severity in [
             ('sra_run_count', 'try_cast(sra_run_count AS BIGINT) IS DISTINCT FROM actual_n AND NOT (sra_run_count IS NULL AND actual_n=0)','FAIL'),
             ('has_sra', f"({flag('has_sra')}) IS DISTINCT FROM (actual_n > 0)",'FAIL'),
@@ -288,6 +350,9 @@ def main():
         for label,n in con.execute(f"""SELECT CASE WHEN actual_n=0 THEN '0' WHEN actual_n=1 THEN '1' WHEN actual_n<=5 THEN '2–5' WHEN actual_n<=20 THEN '6–20' ELSE '>20' END AS bucket,count(*) FROM ({base} SELECT actual_n FROM joined) q GROUP BY 1 ORDER BY min(actual_n)""").fetchall():
             distributions.append(('NCBI runs per metadata BioSample',label,n))
 
+        con.execute('DROP TABLE val_sra_counts')
+
+    phase = 'pG4 flags and cluster counts'
     if require_columns('pg4',('gtdb_accession','pg4_assembly_accession','pg4_ani_cluster_id','pg4_is_excluded','pg4_is_representative','pg4_is_important_strain','pg4_match_mode')) and require_columns('clusters',('pg4_ani_cluster_id','pg4_gtdb_genome_count','pg4_total_genome_count','pg4_representative_accession')):
         pt,ct = table(resolved['pg4']),table(resolved['clusters'])
         grain('pg4','pg4_assembly_accession')
@@ -305,35 +370,90 @@ def main():
             violations('pG4: selected accession not an explicit GTDB assembly or alias',f"""SELECT count(*) FROM {pt} p JOIN {gt} g USING(gtdb_accession) WHERE NOT (coalesce(p.pg4_assembly_accession=g.assembly_accession,FALSE) OR coalesce(p.pg4_assembly_accession=g.ncbi_genbank_assembly_accession,FALSE))""")
         if require_columns('raw_ani',('ani_cluster_id','assembly_accessions')):
             ra=table(resolved['raw_ani'])
-            # Keep source versions. One pass over expanded membership per query.
-            expanded=f"""SELECT ani_cluster_id,trim(member) AS assembly FROM {ra},unnest(string_split(CAST(assembly_accessions AS VARCHAR),';')) AS u(member) WHERE {valid('member')}"""
-            violations('pG4: core ANI members absent from raw cluster',f"""WITH members AS ({expanded}) SELECT count(*) FROM {pt} p WHERE {valid('p.pg4_ani_cluster_id')} AND NOT EXISTS (SELECT 1 FROM members a WHERE a.ani_cluster_id=p.pg4_ani_cluster_id AND a.assembly=p.pg4_assembly_accession)""")
-            violations('pG4: stored global cluster counts vs raw membership',f"""WITH members AS ({expanded}), sizes AS (SELECT ani_cluster_id,count(DISTINCT assembly) AS n FROM members GROUP BY 1) SELECT count(*) FROM {ct} c LEFT JOIN sizes s ON c.pg4_ani_cluster_id=s.ani_cluster_id WHERE try_cast(c.pg4_total_genome_count AS BIGINT) IS DISTINCT FROM s.n""")
+            phase = 'pG4 raw ANI membership (streaming)'
+            # Never UNNEST the complete raw membership table. Keep only the
+            # selected core accessions and one raw cluster's members in Python.
+            expected = defaultdict(list)
+            cursor = con.execute(f"SELECT pg4_ani_cluster_id,pg4_assembly_accession FROM {pt} WHERE {valid('pg4_ani_cluster_id')}")
+            while True:
+                batch = cursor.fetchmany(4096)
+                if not batch:
+                    break
+                for cluster, assembly in batch:
+                    expected[cluster].append(assembly)
+            stored = dict(con.execute(f'SELECT pg4_ani_cluster_id,try_cast(pg4_total_genome_count AS BIGINT) FROM {ct}').fetchall())
+            seen = set()
+            missing_members = wrong_sizes = duplicate_clusters = raw_rows = 0
+            missing_cluster_ids = 0
+            cursor = con.execute(f'SELECT ani_cluster_id,assembly_accessions FROM {ra}')
+            while True:
+                batch = cursor.fetchmany(1)
+                if not batch:
+                    break
+                cluster, assemblies = batch[0]
+                raw_rows += 1
+                if cluster is None or str(cluster).strip().lower() in MISSING:
+                    missing_cluster_ids += 1
+                    continue
+                if cluster in seen:
+                    duplicate_clusters += 1
+                    continue
+                seen.add(cluster)
+                # Same missing-token rules as SQL, preserving versioned accessions.
+                members = {v for item in (assemblies or '').split(';') if (v := item.strip()) and v.lower() not in MISSING}
+                missing_members += sum(a not in members for a in expected.pop(cluster, ()))
+                if cluster in stored:
+                    wrong_sizes += stored.pop(cluster) != len(members)
+                if raw_rows % 5000 == 0:
+                    progress(f'ANI: {raw_rows:,} raw clusters scanned')
+            missing_members += sum(len(v) for v in expected.values())
+            wrong_sizes += len(stored)
+            check('FAIL' if duplicate_clusters else 'PASS','pG4 raw ANI: duplicate cluster ID rows',duplicate_clusters)
+            check('FAIL' if missing_cluster_ids else 'PASS','pG4 raw ANI: missing cluster ID rows',missing_cluster_ids)
+            if duplicate_clusters:
+                check('SKIP','pG4: core ANI members absent from raw cluster',None,'Raw cluster IDs are duplicated; membership cannot be validated per row.')
+                check('SKIP','pG4: stored global cluster counts vs raw membership',None,'Raw cluster IDs are duplicated.')
+            else:
+                check('FAIL' if missing_members else 'PASS','pG4: core ANI members absent from raw cluster',missing_members)
+                check('FAIL' if wrong_sizes else 'PASS','pG4: stored global cluster counts vs raw membership',wrong_sizes)
+            progress(f'ANI: finished {raw_rows:,} raw cluster rows')
+            del expected, stored, seen
+            members = None
         for role,field in [('raw_excluded','pg4_is_excluded'),('raw_important','pg4_is_important_strain')]:
             if require_columns(role,('assembly_accession',)):
                 rt=table(resolved[role])
-                # ANI membership takes precedence over excluded status; report overlaps separately.
-                expected=f'EXISTS (SELECT 1 FROM {rt} r WHERE r.assembly_accession=p.pg4_assembly_accession)'
+                # Deduplicated raw list gives at most one row per selected accession.
+                expected='r.assembly_accession IS NOT NULL'
                 if role=='raw_excluded':
                     expected+=f" AND NOT {valid('p.pg4_ani_cluster_id')}"
-                violations(f'pG4: {field} vs raw accession list',f"SELECT count(*) FROM {pt} p WHERE ({flag('p.'+field)}) IS DISTINCT FROM ({expected})")
+                violations(f'pG4: {field} vs raw accession list',f"SELECT count(*) FROM {pt} p LEFT JOIN (SELECT DISTINCT assembly_accession FROM {rt} WHERE assembly_accession IS NOT NULL) r ON r.assembly_accession=p.pg4_assembly_accession WHERE ({flag('p.'+field)}) IS DISTINCT FROM ({expected})")
         if require_columns('raw_representatives',('ani_cluster_id','assembly_accession')):
             rr=table(resolved['raw_representatives'])
-            violations('pG4: representative flag vs raw representatives',f"""SELECT count(*) FROM {pt} p WHERE ({flag('p.pg4_is_representative')}) IS DISTINCT FROM (EXISTS (SELECT 1 FROM {rr} r WHERE r.ani_cluster_id=p.pg4_ani_cluster_id AND r.assembly_accession=p.pg4_assembly_accession))""")
+            violations('pG4: representative flag vs raw representatives',f"""SELECT count(*) FROM {pt} p LEFT JOIN (SELECT DISTINCT ani_cluster_id,assembly_accession FROM {rr}) r ON r.ani_cluster_id=p.pg4_ani_cluster_id AND r.assembly_accession=p.pg4_assembly_accession WHERE ({flag('p.pg4_is_representative')}) IS DISTINCT FROM (r.assembly_accession IS NOT NULL)""")
         if require_columns('raw_consensus',('ANI_pg4_cluster_id','short_assignment','long_assignment')) and require_columns('clusters',('pg4_short_assignment','pg4_long_assignment')):
             rt=table(resolved['raw_consensus'])
             violations('pG4: consensus assignment differences',f"""SELECT count(*) FROM {ct} c WHERE EXISTS (SELECT 1 FROM {rt} r WHERE r.ANI_pg4_cluster_id=c.pg4_ani_cluster_id) AND NOT EXISTS (SELECT 1 FROM {rt} r WHERE r.ANI_pg4_cluster_id=c.pg4_ani_cluster_id AND nullif(trim(CAST(r.short_assignment AS VARCHAR)),'') IS NOT DISTINCT FROM nullif(trim(CAST(c.pg4_short_assignment AS VARCHAR)),'') AND nullif(trim(CAST(r.long_assignment AS VARCHAR)),'') IS NOT DISTINCT FROM nullif(trim(CAST(c.pg4_long_assignment AS VARCHAR)),''))""",'WARN')
 
+    phase = 'GTDB source overlap'
     if all((acc,gb,bs,sb,pgacc,pgcid)):
         gt,bt,st,pt=(table(resolved[r]) for r in ('genomes','biosample','sra','pg4'))
-        for b,s,p,a,n in con.execute(f"""WITH flags AS (SELECT
-            EXISTS(SELECT 1 FROM {bt} b WHERE b.biosample=g.biosample) AS has_biosample,
-            EXISTS(SELECT 1 FROM {st} s WHERE s.biosample=g.biosample) AS has_sra,
-            EXISTS(SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession) AS has_pg4,
-            EXISTS(SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession AND {valid('p.pg4_ani_cluster_id')}) AS has_ani
-            FROM {gt} g) SELECT has_biosample,has_sra,has_pg4,has_ani,count(*) FROM flags GROUP BY ALL ORDER BY count(*) DESC""").fetchall():
+        # Materialize only a key and boolean flags, rather than a multi-way
+        # correlated EXISTS plan. Each join produces exactly one row per GTDB row.
+        con.execute(f"""CREATE TEMP TABLE val_overlap AS SELECT g.gtdb_accession, g.biosample,
+            b.biosample IS NOT NULL AS has_biosample FROM {gt} g
+            LEFT JOIN (SELECT DISTINCT biosample FROM {bt}) b ON b.biosample=g.biosample""")
+        con.execute(f"""CREATE TEMP TABLE val_overlap_sra AS SELECT g.gtdb_accession,g.has_biosample,
+            s.biosample IS NOT NULL AS has_sra FROM val_overlap g
+            LEFT JOIN (SELECT DISTINCT biosample FROM {st}) s ON s.biosample=g.biosample""")
+        con.execute('DROP TABLE val_overlap')
+        for b,s,p,a,n in con.execute(f"""SELECT g.has_biosample,g.has_sra,p.gtdb_accession IS NOT NULL AS has_pg4,
+            coalesce(p.has_ani,FALSE) AS has_ani,count(*) FROM val_overlap_sra g
+            LEFT JOIN (SELECT gtdb_accession,bool_or({valid('pg4_ani_cluster_id')}) AS has_ani FROM {pt} GROUP BY gtdb_accession) p
+            ON p.gtdb_accession=g.gtdb_accession GROUP BY ALL ORDER BY count(*) DESC""").fetchall():
             distributions.append(('GTDB source overlap',f'BioSample={int(b)}; SRA={int(s)}; pG4={int(p)}; ANI={int(a)}',n))
+        con.execute('DROP TABLE val_overlap_sra')
 
+    phase = 'descriptive statistics'
     def distribution(role, field, candidates):
         if role not in resolved:
             return
@@ -355,7 +475,7 @@ def main():
     distribution('sra','library_strategy',('library_strategy',))
     if all((acc,pgacc,pgcid)):
         gt,pt=table(resolved['genomes']),table(resolved['pg4'])
-        for value,n in con.execute(f"""SELECT CASE WHEN EXISTS (SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession AND {valid('p.pg4_ani_cluster_id')}) THEN 'ANI member' WHEN EXISTS (SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession) THEN 'matched, no ANI' ELSE 'unmatched' END AS status,count(*) FROM {gt} g GROUP BY 1 ORDER BY count(*) DESC""").fetchall():
+        for value,n in con.execute(f"""SELECT CASE WHEN p.has_ani THEN 'ANI member' WHEN p.gtdb_accession IS NOT NULL THEN 'matched, no ANI' ELSE 'unmatched' END AS status,count(*) FROM {gt} g LEFT JOIN (SELECT gtdb_accession,bool_or({valid('pg4_ani_cluster_id')}) AS has_ani FROM {pt} GROUP BY gtdb_accession) p ON p.gtdb_accession=g.gtdb_accession GROUP BY 1 ORDER BY count(*) DESC""").fetchall():
             distributions.append(('GTDB pG4 status',value,n))
     distribution('pg4','excluded',('pg4_is_excluded',))
     distribution('pg4','important_strain',('pg4_is_important_strain',))
@@ -382,10 +502,11 @@ def main():
             cast = f'TRY_CAST({x} AS DOUBLE)'
             v = con.execute(f'''WITH vals AS (SELECT {cast} AS v FROM {table(t)})
                 SELECT count(v) FILTER (WHERE isfinite(v)), min(v) FILTER (WHERE isfinite(v)),
-                quantile_cont(v,0.25) FILTER (WHERE isfinite(v)), median(v) FILTER (WHERE isfinite(v)),
-                avg(v) FILTER (WHERE isfinite(v)), quantile_cont(v,0.75) FILTER (WHERE isfinite(v)),
+                quantile_cont(v,[0.25,0.5,0.75]) FILTER (WHERE isfinite(v)), avg(v) FILTER (WHERE isfinite(v)),
                 max(v) FILTER (WHERE isfinite(v)), count(*) FILTER (WHERE v IS NOT NULL AND NOT isfinite(v)) FROM vals''').fetchone()
-            quality.append((c,*v))
+            n, low, qs, mean, high, nonfinite = v
+            q25, med, q75 = qs if qs is not None else (None,None,None)
+            quality.append((c,n,low,q25,med,mean,q75,high,nonfinite))
             bad = scalar(f'SELECT count(*) FROM {table(t)} WHERE {valid(x)} AND ({cast} IS NULL OR NOT isfinite({cast}))')
             check('WARN' if bad else 'PASS',f'Genome quality: nonnumeric or nonfinite {c}',bad)
             if field in ('completeness','gc_percentage','contamination'):
@@ -399,6 +520,7 @@ def main():
     used = {f'{r}.{f}' for r,t,f,c,m in mapping if f}
     for name in set(co)-used:
         check('FAIL',f'Unused/invalid column override: {name}',None)
+    phase = 'writing reports'
     con.close()
     reports = {
         'checks': (('status','check','count','detail'),checks),
@@ -462,10 +584,21 @@ def main():
         parts.append(f'<h2>{name.replace("_"," ").title()}</h2><p><a href="{name}.tsv">Full TSV</a></p>'+render(header,rows))
     parts.append('</body></html>')
     (args.out/'report.html').write_text('\n'.join(parts),encoding='utf-8')
+    partial.unlink(missing_ok=True)
+    status_file.write_text(f'COMPLETE — {totals["FAIL"]} FAIL, {totals["WARN"]} WARN.\n', encoding='utf-8')
+    progress('Validation completed; full reports written')
     print(f'\nReports: {args.out.resolve()}\nHTML: {args.out / "report.html"}')
     return 1 if totals['FAIL'] else 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except duckdb.Error as e:
+        print(f'[ERROR] DuckDB validation aborted: {e}', file=sys.stderr, flush=True)
+        print('[ERROR] Check progress.log, last_query.sql, failed_query.sql and checks.partial.tsv in the output directory.', file=sys.stderr, flush=True)
+        sys.exit(2)
+    except MemoryError:
+        print('[ERROR] Python memory exhausted; see progress.log for last query.', file=sys.stderr, flush=True)
+        sys.exit(2)
 
