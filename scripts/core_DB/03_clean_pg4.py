@@ -32,7 +32,7 @@ def require_zero(con, sql, message):
         raise ValueError(f'{message}: {count:,}')
 
 
-def build(con, audit_dir, check_only):
+def build(con, audit_dir, check_only, allow_partial_pg4=False):
     print('[INFO] Checking source keys', flush=True)
     for table, key in (
         ('core.gtdb', 'gtdb_accession'),
@@ -44,6 +44,14 @@ def build(con, audit_dir, check_only):
         ('raw.pg4_representatives', 'ani_cluster_id'),
     ):
         require_unique(con, table, key)
+
+    def check_completeness(sql, message):
+        count = con.execute(sql).fetchone()[0]
+        if count:
+            if allow_partial_pg4:
+                print(f'[WARNING] {message}: {count:,} (partial test data)', flush=True)
+            else:
+                raise ValueError(f'{message}: {count:,}')
 
     print('[INFO] Expanding ANI membership', flush=True)
     con.execute('''
@@ -61,7 +69,7 @@ def build(con, audit_dir, check_only):
         SELECT COUNT(*) FROM raw.pg4_ani a
         WHERE NOT EXISTS (SELECT 1 FROM _pg4_members m WHERE m.ani_cluster_id = a.ani_cluster_id)
     ''', 'ANI clusters without members')
-    require_zero(con, '''
+    check_completeness('''
         SELECT COUNT(*) FROM raw.pg4_representatives r
         WHERE NOT EXISTS (
             SELECT 1 FROM _pg4_members m
@@ -69,11 +77,11 @@ def build(con, audit_dir, check_only):
               AND m.assembly_accession = r.assembly_accession
         )
     ''', 'Representatives outside their own cluster')
-    require_zero(con, '''
+    check_completeness('''
         SELECT COUNT(*) FROM raw.pg4_ani a
         WHERE NOT EXISTS (SELECT 1 FROM raw.pg4_representatives r WHERE r.ani_cluster_id = a.ani_cluster_id)
     ''', 'ANI clusters without a representative')
-    require_zero(con, '''
+    check_completeness('''
         SELECT COUNT(*) FROM raw.pg4_consensus_tax c
         WHERE NOT EXISTS (SELECT 1 FROM raw.pg4_ani a WHERE a.ani_cluster_id = c.ANI_pg4_cluster_id)
     ''', 'Orphan consensus clusters')
@@ -125,7 +133,8 @@ def build(con, audit_dir, check_only):
         LEFT JOIN raw.pg4_ncbi_tax t ON c.pg4_assembly_accession = t.assembly_accession
     ''')
     # Never infer GCA/GCF equivalence or ignore accession versions.
-    # If both keys match, exact wins; retain the alternate in an audit report.
+    # Prefer an actual ANI member to a nonmember, then exact over alias.
+    # Retain both source annotations in an audit report.
     con.execute('''
         CREATE TEMP TABLE _pg4_dual_matches AS
         SELECT e.gtdb_accession,
@@ -157,7 +166,8 @@ def build(con, audit_dir, check_only):
         SELECT * FROM _pg4_annotated
         QUALIFY ROW_NUMBER() OVER (
             PARTITION BY gtdb_accession
-            ORDER BY CASE pg4_match_mode WHEN 'exact' THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN pg4_ani_cluster_id IS NOT NULL THEN 0 ELSE 1 END,
+                     CASE pg4_match_mode WHEN 'exact' THEN 0 ELSE 1 END,
                      pg4_assembly_accession
         ) = 1
     ''')
@@ -194,7 +204,7 @@ def build(con, audit_dir, check_only):
                COALESCE(g.n, 0) AS pg4_gtdb_genome_count
         FROM raw.pg4_ani a
         JOIN all_sizes s ON s.ani_cluster_id = a.ani_cluster_id
-        JOIN raw.pg4_representatives r ON r.ani_cluster_id = a.ani_cluster_id
+        LEFT JOIN raw.pg4_representatives r ON r.ani_cluster_id = a.ani_cluster_id
         LEFT JOIN raw.pg4_consensus_tax c ON c.ANI_pg4_cluster_id = a.ani_cluster_id
         LEFT JOIN gtdb_sizes g ON g.pg4_ani_cluster_id = a.ani_cluster_id
     ''')
@@ -205,8 +215,19 @@ def build(con, audit_dir, check_only):
     ''', 'GTDB cluster counts do not reconcile')
 
     audit_dir.mkdir(parents=True, exist_ok=True)
-    export_tsv(con, 'SELECT * FROM _pg4_dual_matches ORDER BY gtdb_accession',
-               audit_dir / 'pg4_dual_matches.tsv')
+    export_tsv(con, '''
+        SELECT d.*, s.pg4_assembly_accession AS selected_accession,
+               s.pg4_match_mode AS selected_match_mode,
+               CASE
+                   WHEN d.exact_cluster_id IS NOT NULL AND d.alias_cluster_id IS NOT NULL
+                        AND d.exact_cluster_id <> d.alias_cluster_id THEN 'different_ani_clusters'
+                   WHEN d.exact_cluster_id IS NULL AND d.alias_cluster_id IS NOT NULL THEN 'alias_ani_preferred'
+                   WHEN d.exact_cluster_id IS NOT NULL AND d.alias_cluster_id IS NULL THEN 'exact_ani_preferred'
+                   ELSE 'exact_tiebreak'
+               END AS selection_reason
+        FROM _pg4_dual_matches d JOIN _pg4_selected s USING (gtdb_accession)
+        ORDER BY d.gtdb_accession
+    ''', audit_dir / 'pg4_dual_matches.tsv')
     export_tsv(con, "SELECT * FROM _pg4_tax_audit WHERE taxid_status NOT IN ('match', 'not_in_pg4_tax') ORDER BY gtdb_accession",
                audit_dir / 'pg4_taxid_discrepancies.tsv')
     export_tsv(con, '''
@@ -223,6 +244,13 @@ def build(con, audit_dir, check_only):
         UNION ALL SELECT 'explicit_alias', COUNT(*) FROM _pg4_selected WHERE pg4_match_mode = 'explicit_alias'
         UNION ALL SELECT 'dual_matches', COUNT(*) FROM _pg4_dual_matches
         UNION ALL SELECT 'dual_annotation_conflicts', COUNT(*) FROM _pg4_dual_matches WHERE annotation_conflict
+        UNION ALL SELECT 'dual_different_ani_clusters', COUNT(*) FROM _pg4_dual_matches
+            WHERE exact_cluster_id IS NOT NULL AND alias_cluster_id IS NOT NULL
+              AND exact_cluster_id <> alias_cluster_id
+        UNION ALL SELECT 'alias_ani_preferred', COUNT(*) FROM _pg4_dual_matches
+            WHERE exact_cluster_id IS NULL AND alias_cluster_id IS NOT NULL
+        UNION ALL SELECT 'alias_ani_rescued_from_excluded', COUNT(*) FROM _pg4_dual_matches
+            WHERE exact_is_excluded AND exact_cluster_id IS NULL AND alias_cluster_id IS NOT NULL
         UNION ALL SELECT 'matched_unique_pg4_accessions', COUNT(DISTINCT pg4_assembly_accession) FROM _pg4_selected
         UNION ALL SELECT 'gtdb_in_ani', COUNT(*) FROM _pg4_selected WHERE pg4_ani_cluster_id IS NOT NULL
         UNION ALL SELECT 'gtdb_excluded', COUNT(*) FROM _pg4_selected WHERE pg4_is_excluded
@@ -238,6 +266,11 @@ def build(con, audit_dir, check_only):
     export_tsv(con, summary_sql, audit_dir / 'pg4_summary.tsv')
     for metric, value in con.execute(summary_sql).fetchall():
         print(f'{metric:38s} {value:>12,}', flush=True)
+    require_zero(con, '''
+        SELECT COUNT(*) FROM _pg4_dual_matches
+        WHERE exact_cluster_id IS NOT NULL AND alias_cluster_id IS NOT NULL
+          AND exact_cluster_id <> alias_cluster_id
+    ''', 'Exact and alias belong to different ANI clusters; inspect pg4_dual_matches.tsv (no tables changed)')
     if check_only:
         print('[OK] Check-only: no persistent database tables changed.', flush=True)
         return
@@ -289,8 +322,11 @@ def main():
     parser.add_argument('--threads', type=int, default=2)
     parser.add_argument('--memory-limit', default='8GB')
     parser.add_argument('--audit-dir', type=Path, default=Path('logs/audit/pg4_core'))
+    parser.add_argument('--allow-partial-pg4', action='store_true', help='Allow incomplete pG4 inputs only in check-only mode')
     parser.add_argument('--check-only', action='store_true', help='Build temporary staging and audit only')
     args = parser.parse_args()
+    if args.allow_partial_pg4 and not args.check_only:
+        parser.error('--allow-partial-pg4 requires --check-only; incomplete data will not be published')
     if not args.db.is_file():
         parser.error(f'Database does not exist: {args.db}')
     if args.threads < 1:
@@ -301,7 +337,7 @@ def main():
         'preserve_insertion_order': 'false',
     })
     try:
-        build(con, args.audit_dir, args.check_only)
+        build(con, args.audit_dir, args.check_only, args.allow_partial_pg4)
     finally:
         con.close()
 
