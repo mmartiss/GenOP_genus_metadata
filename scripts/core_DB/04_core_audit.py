@@ -42,19 +42,13 @@ def overrides(items):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--db', required=True, type=Path)
+    p.add_argument('--db', default=Path('database/genop.duckdb'), type=Path)
     p.add_argument('--out', type=Path, default=Path('logs/core_validation'))
-    p.add_argument('--table', action='append', default=[], metavar='ROLE=SCHEMA.TABLE')
-    p.add_argument('--column', action='append', default=[], metavar='ROLE.FIELD=COLUMN')
     p.add_argument('--strip-gtdb-prefix', action='store_true', help='Compare GTDB accession sets after removing only leading RS_/GB_ prefixes on both sides; keep versions.')
     args = p.parse_args()
     if not args.db.is_file():
         p.error(f'Database not found: {args.db}')
-    try:
-        to = overrides(args.table)
-        co = overrides(args.column)
-    except ValueError as e:
-        p.error(str(e))
+    to, co = {}, {}  # Fixed table and column contract for this schema.
     con = duckdb.connect(str(args.db), read_only=True)
     args.out.mkdir(parents=True, exist_ok=True)
     catalog = {}
@@ -73,17 +67,23 @@ def main():
     def count(t):
         return scalar(f'SELECT count(*) FROM {table(t)}')
 
+    # Explicit GenOP schema contract; no guessing among alternative tables.
     roles = {
-        'genomes': ('core.genomes', 'core.gtdb_genomes'),
-        'gtdb': ('raw.gtdb', 'raw.gtdb_metadata', 'raw.gtdb_genomes', 'raw.bac120_metadata', 'raw.gtdb_bacteria'),
+        'genomes': ('core.gtdb',),
+        'gtdb': ('raw.gtdb',),
         'pg4': ('core.pg4_genomes',),
         'clusters': ('core.pg4_ani_clusters',),
-        'biosample': ('core.biosample', 'core.biosamples', 'core.ncbi_biosample', 'core.ncbi_biosamples'),
-        'bioproject': ('core.bioproject', 'core.bioprojects', 'core.ncbi_bioproject', 'core.ncbi_bioprojects'),
-        'sra': ('core.sra', 'core.sra_runs', 'core.ncbi_sra', 'core.ncbi_sra_runs'),
-        'raw_biosample': ('raw.biosample', 'raw.biosamples'),
-        'raw_bioproject': ('raw.bioproject', 'raw.bioprojects'),
-        'raw_sra': ('raw.sra', 'raw.sra_runs'),
+        'biosample': ('core.ncbi_biosample',),
+        'metadata': ('core.ncbi_metadata',),
+        'sra': ('core.ncbi_sra',),
+        'raw_biosample': ('raw.biosample',),
+        'raw_bioproject': ('raw.bioproject',),
+        'raw_sra': ('raw.sra',),
+        'raw_ani': ('raw.pg4_ani',),
+        'raw_representatives': ('raw.pg4_representatives',),
+        'raw_excluded': ('raw.pg4_excluded_genomes',),
+        'raw_important': ('raw.pg4_important_strains',),
+        'raw_consensus': ('raw.pg4_consensus_tax',),
     }
     if set(to) - set(roles):
         p.error(f'Unknown table roles: {set(to)-set(roles)}')
@@ -92,10 +92,10 @@ def main():
         matches = [to[role]] if role in to else [t for t in options if t in catalog]
         if len(matches) == 1 and matches[0] in catalog:
             resolved[role] = matches[0]
-            mapping.append((role, matches[0], '', '', 'explicit' if role in to else 'auto'))
+            mapping.append((role, matches[0], '', '', 'schema contract'))
         else:
-            check('FAIL' if role in ('genomes','gtdb','pg4','clusters') or role in to else 'WARN',
-                  f'Table mapping: {role}', None, f'Not resolved; candidates: {matches or options}. Use --table {role}=schema.table')
+            check('FAIL',
+                  f'Table mapping: {role}', None, f'Not resolved; candidates: {matches or options}. Check the GenOP schema.')
 
     resolved_cols = {}
 
@@ -113,10 +113,10 @@ def main():
         else:
             c = next((actual[x.lower()] for x in candidates if x.lower() in actual), None)
         if c is None:
-            check('FAIL' if required or name in co else 'WARN', f'Column mapping: {name}', None,
-                  f'{t}; expected {candidates}. Use --column {name}=column')
+            check('FAIL' if required or name in co else 'SKIP', f'Column mapping: {name}', None,
+                  f'{t}; expected {candidates}. Check the GenOP schema.')
         else:
-            mapping.append((role, t, field, c, 'explicit' if name in co else 'auto'))
+            mapping.append((role, t, field, c, 'schema contract'))
         resolved_cols[name] = c
         return c
 
@@ -150,8 +150,8 @@ def main():
         if add_coverage:
             coverage.append((label, lt, lc, rt, rc, total, eligible, matched, total-matched, pct(matched,total), pct(matched,eligible), extra))
         missing = total-matched if strict_left else eligible-matched
-        check('FAIL' if strict_left and missing else 'WARN' if missing else 'PASS', f'{label}: left rows without match', missing, f'Eligible {eligible:,}/{total:,}; distinct unmatched nonmissing keys: {missing_keys:,}')
-        check('FAIL' if strict_right and extra else 'PASS' if strict_left else 'WARN' if extra else 'PASS', f'{label}: right-only distinct keys', extra, f'Right distinct nonmissing keys: {right_keys:,}' + ('; allowed outside core subset' if strict_left and not strict_right else ''))
+        check('FAIL' if strict_left and missing else 'INFO' if missing else 'PASS', f'{label}: left rows without match', missing, f'Eligible {eligible:,}/{total:,}; distinct unmatched nonmissing keys: {missing_keys:,}')
+        check('FAIL' if strict_right and extra else 'INFO' if extra else 'PASS', f'{label}: right-only distinct keys', extra, f'Right distinct nonmissing keys: {right_keys:,}' + ('; allowed outside core subset' if strict_left and not strict_right else ''))
         if normalize:
             for t, c in ((lt, lc),(rt,rc)):
                 x = key(c)
@@ -174,11 +174,11 @@ def main():
             for (c, typ), filled in zip(cols.items(), values):
                 completeness.append((t, c, typ, n, filled, n-filled, pct(filled,n)))
 
-    acc = col('genomes','accession',('accession','gtdb_accession','assembly_accession'),True)
-    rawacc = col('gtdb','accession',('accession','gtdb_accession','assembly_accession'),True)
+    acc = col('genomes','accession',('gtdb_accession',),True)
+    rawacc = col('gtdb','accession',('accession',),True)
     pgacc = col('pg4','gtdb_accession',('gtdb_accession','accession','genome_accession'),True)
-    cid = col('clusters','ani_cluster_id',('ani_cluster_id','cluster_id'),True)
-    pgcid = col('pg4','ani_cluster_id',('ani_cluster_id','pg4_ani_cluster_id','cluster_id'),True)
+    cid = col('clusters','ani_cluster_id',('pg4_ani_cluster_id',),True)
+    pgcid = col('pg4','ani_cluster_id',('pg4_ani_cluster_id',),True)
     for role,c in [('genomes',acc),('gtdb',rawacc),('pg4',pgacc),('clusters',cid)]:
         grain(role,c)
     compare('genomes',acc,'gtdb',rawacc,'GTDB raw/core',True,True,args.strip_gtdb_prefix)
@@ -193,7 +193,7 @@ def main():
         check('FAIL' if eligible-linked else 'PASS','pG4 ANI: populated cluster IDs without parent',eligible-linked)
         check('PASS' if linked else 'WARN','pG4 ANI: genomes with valid cluster',linked,f'{linked:,}/{n:,} pG4 genomes; {distinct:,} distinct populated cluster IDs')
         unused = scalar(f'''SELECT count(*) FROM {table(ct)} c WHERE {valid('c.'+b)} AND NOT EXISTS (SELECT 1 FROM {table(pt)} p WHERE {valid('p.'+a)} AND CAST(p.{a} AS VARCHAR)=CAST(c.{b} AS VARCHAR))''')
-        check('WARN' if unused else 'PASS','pG4 ANI: clusters without core genome',unused)
+        check('INFO' if unused else 'PASS','pG4 ANI: clusters without core genome',unused)
         coverage.append(('pG4 ANI membership',pt,pgcid,ct,cid,n,eligible,linked,n-linked,pct(linked,n),pct(linked,eligible),unused))
         if acc and pgacc:
             gt = resolved['genomes']; ga, pa = key(acc,'g'), key(pgacc,'p')
@@ -208,25 +208,124 @@ def main():
              SELECT CASE WHEN n=1 THEN '1' WHEN n<=10 THEN '2–10' WHEN n<=100 THEN '11–100' WHEN n<=1000 THEN '101–1000' ELSE '>1000' END AS bucket, count(*) FROM sizes GROUP BY 1 ORDER BY min(n)''').fetchall():
             distributions.append(('pG4 ANI core members per cluster',str(label),value))
 
-    for role, field, candidates in [('biosample','biosample',('biosample','biosample_accession','ncbi_biosample','ncbi_biosample_accession')),
-                                      ('bioproject','bioproject',('bioproject','bioproject_accession','ncbi_bioproject','ncbi_bioproject_accession')),
-                                      ('sra','biosample',('biosample','biosample_accession','ncbi_biosample','ncbi_biosample_accession'))]:
-        g = col('genomes',field,candidates)
-        for source in (role, 'raw_'+role):
-            r = col(source,field,candidates)
-            if source == role and role != 'sra':
-                grain(role,r)
-            compare('genomes',g,source,r,f'{source} genome coverage')
-        if role == 'sra':
-            run_names = ('run','run_accession','sra_run','sra_run_accession')
-            run = col('sra','run',run_names,True)
-            rawrun = col('raw_sra','run',run_names)
-            grain('sra',run)
-            compare('sra',run,'raw_sra',rawrun,'NCBI SRA core-to-raw keys',True,False,add_coverage=False)
-        else:
-            corekey = col(role,field,candidates)
-            rawkey = col('raw_'+role,field,candidates)
-            compare(role,corekey,'raw_'+role,rawkey,f'NCBI {role} core-to-raw keys',True,False,add_coverage=False)
+    # BioProject is intentionally RAW-only. SRA runs are one-to-many per BioSample.
+    gb = col('genomes','biosample',('biosample',),True)
+    gp = col('genomes','bioproject',('bioproject',),True)
+    bs = col('biosample','biosample',('biosample',),True)
+    mb = col('metadata','biosample',('biosample',),True)
+    sb = col('sra','biosample',('biosample',),True)
+    rb = col('raw_biosample','biosample',('BioSample',),True)
+    rp = col('raw_bioproject','bioproject',('BioProject',),True)
+    rs = col('raw_sra','biosample',('BioSample',),True)
+    run = col('sra','run',('run',),True)
+    rawrun = col('raw_sra','run',('Run',),True)
+    for role,c in [('biosample',bs),('metadata',mb),('sra',run),('raw_biosample',rb),('raw_sra',rawrun)]:
+        grain(role,c)
+    for role,g,c,label in [
+        ('biosample',gb,bs,'NCBI BioSample'),('metadata',gb,mb,'NCBI aggregated metadata'),
+        ('sra',gb,sb,'NCBI SRA (via BioSample)'),('raw_bioproject',gp,rp,'NCBI BioProject (raw)'),
+        ('raw_biosample',gb,rb,'Raw BioSample'),('raw_sra',gb,rs,'Raw SRA (via BioSample)')]:
+        compare('genomes',g,role,c,label)
+    compare('biosample',bs,'raw_biosample',rb,'BioSample raw/core keys',True,True,add_coverage=False)
+    compare('sra',run,'raw_sra',rawrun,'SRA raw/core keys',True,True,add_coverage=False)
+    compare('metadata',mb,'biosample',bs,'NCBI metadata/BioSample keys',True,True,add_coverage=False)
+    compare('sra',sb,'biosample',bs,'SRA rows with core BioSample',add_coverage=False)
+
+    def flag(expr):
+        return f"CASE WHEN lower(trim(CAST({expr} AS VARCHAR))) IN ('true','t','1','yes','y') THEN TRUE WHEN lower(trim(CAST({expr} AS VARCHAR))) IN ('false','f','0','no','n') THEN FALSE ELSE NULL END"
+
+    def violations(label, sql, severity='FAIL', detail=''):
+        n = scalar(sql)
+        check(severity if n else 'PASS',label,n,detail)
+
+    def require_columns(role, names):
+        return role in resolved and all([col(role,n,(n,),True) is not None for n in names])
+
+    if require_columns('genomes',('gtdb_accession','gtdb_taxonomy','ncbi_taxonomy','genome_size','gc_percentage','biosample','bioproject')) and require_columns('gtdb',('accession','gtdb_taxonomy','ncbi_taxonomy','genome_size','gc_percentage','ncbi_biosample','ncbi_bioproject')):
+        gt,rt=table(resolved['genomes']),table(resolved['gtdb'])
+        def norm_acc(x):
+            return f"regexp_replace(CAST({x} AS VARCHAR), '^(RS_|GB_)', '')" if args.strip_gtdb_prefix else x
+        # Compare stable source values; missing-value normalization and numeric casting are allowed.
+        def canonical(x):
+            return f"CASE WHEN {valid(x)} THEN trim(CAST({x} AS VARCHAR)) ELSE NULL END"
+        fields=[('gtdb_taxonomy','gtdb_taxonomy',False),('ncbi_taxonomy','ncbi_taxonomy',False),('genome_size','genome_size',True),('gc_percentage','gc_percentage',True),('biosample','ncbi_biosample',False),('bioproject','ncbi_bioproject',False)]
+        expr=[]
+        for c,r,num in fields:
+            a,b='g.'+key(c),'r.'+key(r)
+            if num:
+                a,b=f'try_cast({a} AS DOUBLE)',f'try_cast({b} AS DOUBLE)'
+            else:
+                a,b=canonical(a),canonical(b)
+            expr.append(f'count(*) FILTER (WHERE {a} IS DISTINCT FROM {b})')
+        values=con.execute(f"SELECT {', '.join(expr)} FROM {gt} g JOIN {rt} r ON {norm_acc('g.gtdb_accession')}={norm_acc('r.accession')}").fetchone()
+        for (c,r,num),n in zip(fields,values):
+            check('WARN' if n else 'PASS',f'GTDB raw/core: changed {c}',n,'Differences can reflect intentional cleaning; inspect before treating as loss.')
+
+    if require_columns('metadata', ('biosample','has_biosample','has_sra','sra_run_count','sra_total_spots','sra_total_bases','sra_total_size_mb')) and require_columns('sra',('biosample','run','spots','bases','size_mb')):
+        mt,st = table(resolved['metadata']),table(resolved['sra'])
+        base = f"""WITH actual AS (
+            SELECT biosample,count(*) AS n,sum(try_cast(spots AS HUGEINT)) AS spots,
+                   sum(try_cast(bases AS HUGEINT)) AS bases,sum(try_cast(size_mb AS DOUBLE)) AS mb
+            FROM {st} WHERE {valid('biosample')} GROUP BY biosample
+        ), joined AS (SELECT m.*,coalesce(a.n,0) AS actual_n,a.spots AS actual_spots,
+                      a.bases AS actual_bases,a.mb AS actual_mb FROM {mt} m LEFT JOIN actual a USING(biosample)) """
+        for label,pred,severity in [
+            ('sra_run_count', 'try_cast(sra_run_count AS BIGINT) IS DISTINCT FROM actual_n AND NOT (sra_run_count IS NULL AND actual_n=0)','FAIL'),
+            ('has_sra', f"({flag('has_sra')}) IS DISTINCT FROM (actual_n > 0)",'FAIL'),
+            ('has_biosample', f"({flag('has_biosample')}) IS DISTINCT FROM TRUE",'FAIL'),
+            ('sra_total_spots', 'coalesce(try_cast(sra_total_spots AS HUGEINT),0) <> coalesce(actual_spots,0)','WARN'),
+            ('sra_total_bases', 'coalesce(try_cast(sra_total_bases AS HUGEINT),0) <> coalesce(actual_bases,0)','WARN'),
+            ('sra_total_size_mb', 'abs(coalesce(try_cast(sra_total_size_mb AS DOUBLE),0)-coalesce(actual_mb,0)) > greatest(0.01,abs(coalesce(actual_mb,0))*0.000001)','WARN'),
+        ]:
+            violations(f'NCBI metadata: inconsistent {label}',base+f'SELECT count(*) FROM joined WHERE {pred}',severity)
+        for label,n in con.execute(f"""SELECT CASE WHEN actual_n=0 THEN '0' WHEN actual_n=1 THEN '1' WHEN actual_n<=5 THEN '2–5' WHEN actual_n<=20 THEN '6–20' ELSE '>20' END AS bucket,count(*) FROM ({base} SELECT actual_n FROM joined) q GROUP BY 1 ORDER BY min(actual_n)""").fetchall():
+            distributions.append(('NCBI runs per metadata BioSample',label,n))
+
+    if require_columns('pg4',('gtdb_accession','pg4_assembly_accession','pg4_ani_cluster_id','pg4_is_excluded','pg4_is_representative','pg4_is_important_strain','pg4_match_mode')) and require_columns('clusters',('pg4_ani_cluster_id','pg4_gtdb_genome_count','pg4_total_genome_count','pg4_representative_accession')):
+        pt,ct = table(resolved['pg4']),table(resolved['clusters'])
+        grain('pg4','pg4_assembly_accession')
+        for f in ('pg4_is_excluded','pg4_is_representative','pg4_is_important_strain'):
+            violations(f'pG4: invalid {f}',f'SELECT count(*) FROM {pt} WHERE ({flag(f)}) IS NULL')
+        violations('pG4: excluded flag contradicts ANI membership',f"SELECT count(*) FROM {pt} WHERE ({flag('pg4_is_excluded')}) IS DISTINCT FROM (NOT {valid('pg4_ani_cluster_id')})")
+        violations('pG4: representatives without ANI membership',f"SELECT count(*) FROM {pt} WHERE ({flag('pg4_is_representative')}) AND NOT {valid('pg4_ani_cluster_id')}")
+        violations('pG4: stored GTDB cluster member counts',f"""WITH actual AS (SELECT pg4_ani_cluster_id,count(*) AS n FROM {pt} WHERE {valid('pg4_ani_cluster_id')} GROUP BY 1)
+            SELECT count(*) FROM {ct} c LEFT JOIN actual a USING(pg4_ani_cluster_id)
+            WHERE try_cast(c.pg4_gtdb_genome_count AS BIGINT) IS DISTINCT FROM coalesce(a.n,0)""")
+        violations('pG4: invalid global/core cluster sizes',f"""SELECT count(*) FROM {ct} WHERE try_cast(pg4_total_genome_count AS BIGINT) IS NULL OR try_cast(pg4_gtdb_genome_count AS BIGINT) IS NULL OR try_cast(pg4_total_genome_count AS BIGINT)<try_cast(pg4_gtdb_genome_count AS BIGINT) OR try_cast(pg4_total_genome_count AS BIGINT)<=0 OR try_cast(pg4_gtdb_genome_count AS BIGINT)<0""")
+        violations('pG4: core representative flag vs cluster representative accession',f"""SELECT count(*) FROM {pt} p JOIN {ct} c USING(pg4_ani_cluster_id) WHERE {valid('c.pg4_representative_accession')} AND ({flag('p.pg4_is_representative')}) IS DISTINCT FROM (p.pg4_assembly_accession=c.pg4_representative_accession)""")
+        if require_columns('genomes',('gtdb_accession','assembly_accession','ncbi_genbank_assembly_accession')):
+            gt=table(resolved['genomes'])
+            violations('pG4: selected accession not an explicit GTDB assembly or alias',f"""SELECT count(*) FROM {pt} p JOIN {gt} g USING(gtdb_accession) WHERE NOT (coalesce(p.pg4_assembly_accession=g.assembly_accession,FALSE) OR coalesce(p.pg4_assembly_accession=g.ncbi_genbank_assembly_accession,FALSE))""")
+        if require_columns('raw_ani',('ani_cluster_id','assembly_accessions')):
+            ra=table(resolved['raw_ani'])
+            # Keep source versions. One pass over expanded membership per query.
+            expanded=f"""SELECT ani_cluster_id,trim(member) AS assembly FROM {ra},unnest(string_split(CAST(assembly_accessions AS VARCHAR),';')) AS u(member) WHERE {valid('member')}"""
+            violations('pG4: core ANI members absent from raw cluster',f"""WITH members AS ({expanded}) SELECT count(*) FROM {pt} p WHERE {valid('p.pg4_ani_cluster_id')} AND NOT EXISTS (SELECT 1 FROM members a WHERE a.ani_cluster_id=p.pg4_ani_cluster_id AND a.assembly=p.pg4_assembly_accession)""")
+            violations('pG4: stored global cluster counts vs raw membership',f"""WITH members AS ({expanded}), sizes AS (SELECT ani_cluster_id,count(DISTINCT assembly) AS n FROM members GROUP BY 1) SELECT count(*) FROM {ct} c LEFT JOIN sizes s ON c.pg4_ani_cluster_id=s.ani_cluster_id WHERE try_cast(c.pg4_total_genome_count AS BIGINT) IS DISTINCT FROM s.n""")
+        for role,field in [('raw_excluded','pg4_is_excluded'),('raw_important','pg4_is_important_strain')]:
+            if require_columns(role,('assembly_accession',)):
+                rt=table(resolved[role])
+                # ANI membership takes precedence over excluded status; report overlaps separately.
+                expected=f'EXISTS (SELECT 1 FROM {rt} r WHERE r.assembly_accession=p.pg4_assembly_accession)'
+                if role=='raw_excluded':
+                    expected+=f" AND NOT {valid('p.pg4_ani_cluster_id')}"
+                violations(f'pG4: {field} vs raw accession list',f"SELECT count(*) FROM {pt} p WHERE ({flag('p.'+field)}) IS DISTINCT FROM ({expected})")
+        if require_columns('raw_representatives',('ani_cluster_id','assembly_accession')):
+            rr=table(resolved['raw_representatives'])
+            violations('pG4: representative flag vs raw representatives',f"""SELECT count(*) FROM {pt} p WHERE ({flag('p.pg4_is_representative')}) IS DISTINCT FROM (EXISTS (SELECT 1 FROM {rr} r WHERE r.ani_cluster_id=p.pg4_ani_cluster_id AND r.assembly_accession=p.pg4_assembly_accession))""")
+        if require_columns('raw_consensus',('ANI_pg4_cluster_id','short_assignment','long_assignment')) and require_columns('clusters',('pg4_short_assignment','pg4_long_assignment')):
+            rt=table(resolved['raw_consensus'])
+            violations('pG4: consensus assignment differences',f"""SELECT count(*) FROM {ct} c WHERE EXISTS (SELECT 1 FROM {rt} r WHERE r.ANI_pg4_cluster_id=c.pg4_ani_cluster_id) AND NOT EXISTS (SELECT 1 FROM {rt} r WHERE r.ANI_pg4_cluster_id=c.pg4_ani_cluster_id AND nullif(trim(CAST(r.short_assignment AS VARCHAR)),'') IS NOT DISTINCT FROM nullif(trim(CAST(c.pg4_short_assignment AS VARCHAR)),'') AND nullif(trim(CAST(r.long_assignment AS VARCHAR)),'') IS NOT DISTINCT FROM nullif(trim(CAST(c.pg4_long_assignment AS VARCHAR)),''))""",'WARN')
+
+    if all((acc,gb,bs,sb,pgacc,pgcid)):
+        gt,bt,st,pt=(table(resolved[r]) for r in ('genomes','biosample','sra','pg4'))
+        for b,s,p,a,n in con.execute(f"""WITH flags AS (SELECT
+            EXISTS(SELECT 1 FROM {bt} b WHERE b.biosample=g.biosample) AS has_biosample,
+            EXISTS(SELECT 1 FROM {st} s WHERE s.biosample=g.biosample) AS has_sra,
+            EXISTS(SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession) AS has_pg4,
+            EXISTS(SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession AND {valid('p.pg4_ani_cluster_id')}) AS has_ani
+            FROM {gt} g) SELECT has_biosample,has_sra,has_pg4,has_ani,count(*) FROM flags GROUP BY ALL ORDER BY count(*) DESC""").fetchall():
+            distributions.append(('GTDB source overlap',f'BioSample={int(b)}; SRA={int(s)}; pG4={int(p)}; ANI={int(a)}',n))
 
     def distribution(role, field, candidates):
         if role not in resolved:
@@ -242,8 +341,18 @@ def main():
             distributions.append((f'{role}.{field}',v,n))
 
     distribution('genomes','species_match',('species_match',))
-    distribution('pg4','status',('status','pg4_status','ani_status','pg4_ani_status','ani_membership_status'))
-    distribution('pg4','representative',('is_representative','pg4_representative','representative','is_ani_representative'))
+    distribution('metadata','metadata_source',('metadata_source',))
+    distribution('genomes','assembly_level',('ncbi_assembly_level',))
+    distribution('genomes','genome_category',('ncbi_genome_category',))
+    distribution('sra','platform',('platform',))
+    distribution('sra','library_strategy',('library_strategy',))
+    if all((acc,pgacc,pgcid)):
+        gt,pt=table(resolved['genomes']),table(resolved['pg4'])
+        for value,n in con.execute(f"""SELECT CASE WHEN EXISTS (SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession AND {valid('p.pg4_ani_cluster_id')}) THEN 'ANI member' WHEN EXISTS (SELECT 1 FROM {pt} p WHERE p.gtdb_accession=g.gtdb_accession) THEN 'matched, no ANI' ELSE 'unmatched' END AS status,count(*) FROM {gt} g GROUP BY 1 ORDER BY count(*) DESC""").fetchall():
+            distributions.append(('GTDB pG4 status',value,n))
+    distribution('pg4','excluded',('pg4_is_excluded',))
+    distribution('pg4','important_strain',('pg4_is_important_strain',))
+    distribution('pg4','representative',('pg4_is_representative',))
     distribution('pg4','match_mode',('match_mode','pg4_match_mode','match_type','match_method'))
     if 'genomes' in resolved:
         t = resolved['genomes']
@@ -296,19 +405,25 @@ def main():
     for filename,(header,rows) in reports.items():
         with (args.out/(filename+'.tsv')).open('w',encoding='utf-8',newline='') as f:
             w=csv.writer(f,delimiter='\t'); w.writerow(header); w.writerows(rows)
-    totals = {s:sum(r[0]==s for r in checks) for s in ('PASS','WARN','FAIL')}
+    totals = {s:sum(r[0]==s for r in checks) for s in ('PASS','WARN','FAIL','INFO','SKIP')}
     print('\n'+'='*78+'\nGENOP | CORE VALIDATION\n'+'='*78)
-    print(f'Database: {args.db}\nPASS: {totals["PASS"]}   WARN: {totals["WARN"]}   FAIL: {totals["FAIL"]}')
+    print(f'Database: {args.db}\nPASS: {totals["PASS"]}   WARN: {totals["WARN"]}   FAIL: {totals["FAIL"]}   INFO: {totals["INFO"]}   SKIP: {totals["SKIP"]}')
     print('\nCORE TABLES')
     for t,n,c in inventory:
         if t.startswith('core.'):
             print(f'  {t:38} {n:>14,} rows  {c:>4} columns')
     print('\nSOURCE COVERAGE (left rows; eligible = nonmissing key)')
     for label,lt,lc,rt,rc,total,eligible,matched,unmatched,allpct,epct,extra in coverage:
-        print(f'  {label:30} {matched:>10,}/{total:<10,}  {str(allpct):>8}%')
+        all_label = f'{allpct:.2f}%' if allpct is not None else 'n/a'
+        eligible_label = f'{epct:.2f}%' if epct is not None else 'n/a'
+        print(f'  {label:34} {matched:>10,}/{total:<10,}  {all_label:>8}   eligible: {eligible_label}')
+    print('\nSELECTED DISTRIBUTIONS')
+    for metric,value,n in distributions:
+        if metric in ('genomes.species_match','pg4.excluded','pg4.representative','pg4.important_strain','pg4.match_mode','GTDB g richness','GTDB s richness','NCBI runs per metadata BioSample','GTDB pG4 status'):
+            print(f'  {metric:37} {str(value):24} {n:>12,}')
     print('\nWARNINGS AND FAILURES')
     for s,name,n,d in checks:
-        if s!='PASS':
+        if s in ('WARN','FAIL','SKIP'):
             print(f'  [{s}] {name}: {n if n is not None else "—"} | {d}')
     # Standalone HTML report; full high-cardinality distributions remain in TSV.
     def cell(x):
@@ -322,7 +437,11 @@ def main():
            '<p>'+html.escape(str(args.db))+' · '+datetime.now(timezone.utc).isoformat(timespec='seconds')+'</p>',
            '<div class="cards">'+''.join(f'<div class="card {s.lower()}"><b>{s}</b><h1>{n}</h1></div>' for s,n in totals.items())+'</div>',
            '<p>GTDB is the reference population. Coverage uses left rows, not joined rows. Missing links may be expected; warnings require interpretation. Mapping choices are listed below.</p>']
-    order=['source_coverage','checks','table_inventory','genome_quality','metadata_completeness','distributions','schema_mapping']
+    parts.append('<h2>GTDB source coverage</h2>')
+    for label,lt,lc,rt,rc,total,eligible,matched,unmatched,allpct,epct,extra in coverage:
+        if lt != resolved.get('genomes') or allpct is None: continue
+        parts.append(f'<p><b>{html.escape(label)}</b> — {matched:,}/{total:,} ({allpct:.2f}%)</p><div style="height:12px;background:#dce5eb;border-radius:4px;overflow:hidden"><div style="height:12px;background:#267d78;width:{allpct:.4f}%"></div></div>')
+    order=['source_coverage' ,'checks','table_inventory','genome_quality','metadata_completeness','distributions','schema_mapping']
     for name in order:
         header,rows=reports[name]
         if name=='distributions':
@@ -332,7 +451,7 @@ def main():
                 if seen[r[0]]<=20: subset.append(r)
             rows=subset
         if name=='checks':
-            rows=sorted(rows,key=lambda r: {'FAIL':0,'WARN':1,'PASS':2}[r[0]])
+            rows=sorted(rows,key=lambda r: {'FAIL':0,'WARN':1,'SKIP':2,'INFO':3,'PASS':4}[r[0]])
         parts.append(f'<h2>{name.replace("_"," ").title()}</h2><p><a href="{name}.tsv">Full TSV</a></p>'+render(header,rows))
     parts.append('</body></html>')
     (args.out/'report.html').write_text('\n'.join(parts),encoding='utf-8')
