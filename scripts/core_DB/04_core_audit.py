@@ -51,7 +51,8 @@ def main():
     if not args.db.is_file():
         p.error(f'Database not found: {args.db}')
     to, co = {}, {}  # Fixed table and column contract for this schema.
-    con = duckdb.connect(str(args.db), read_only=True)
+    
+    con = duckdb.connect(str(args.db), read_only=True, config={"memory_limit": args.memory, "threads": str(args.threads)})
     args.out.mkdir(parents=True, exist_ok=True)
     catalog = {}
     for s, t, c, typ in con.execute("""SELECT table_schema, table_name, column_name, data_type
