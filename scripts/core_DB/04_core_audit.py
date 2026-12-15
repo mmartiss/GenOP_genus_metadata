@@ -53,6 +53,10 @@ def main():
     to, co = {}, {}  # Fixed table and column contract for this schema.
     
     con = duckdb.connect(str(args.db), read_only=True, config={"memory_limit": args.memory, "threads": str(args.threads)})
+
+    print(f"[INFO] Memory limit: {args.memory}")
+    print(f"[INFO] Threads: {args.threads}")
+
     args.out.mkdir(parents=True, exist_ok=True)
     catalog = {}
     for s, t, c, typ in con.execute("""SELECT table_schema, table_name, column_name, data_type
