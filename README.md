@@ -1,16 +1,16 @@
 # Workflow for building metadata DB (GTDB, NCBI, pG4)
 
-> [!DISCLAMER]
-> This is not finished. Snakemake does not work yet. Only the scripts. 
+> [!WARNING]
+> This is not finished. Snakemake does not work yet. Only the scripts.
 
 ## Structure
 
+```text
 scripts/
 ├── download/                      # 1. Data downloading
 │   ├── 00_download_gtdb.sh
 │   ├── 01_download_progenomes.sh
-│   ├── 02_download_ncbi.py
-│   └── README.md
+│   └── 02_download_ncbi.py
 ├── raw_DB/                        # 2. Raw database initialization & import
 │   ├── 00_init_db.py
 │   ├── 01_import_gtdb.py
@@ -21,13 +21,15 @@ scripts/
     ├── 01_clean_gtdb.py
     ├── 02_clean_ncbi.py
     └── 03_clean_pg4.py
+```
 
 ### Building `core` schema pG4 tables:
 
-'''
+```bash
 python scripts/core_DB/03_clean_pg4.py --db database/genop.duckdb
-'''
+```
 
+```text
 [INFO] Checking source keys
 [INFO] Expanding ANI membership
 [INFO] Matching GTDB accessions (exact and explicit GenBank alias)
@@ -53,3 +55,5 @@ taxid_mismatch                                   77
 taxid_match                                  26,779
 [INFO] Publishing two core tables in one transaction
 [OK] core.pg4_genomes and core.pg4_ani_clusters created.
+```
+
