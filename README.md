@@ -60,3 +60,7 @@ taxid_not_in_pg4_tax                        432,621
 [OK] core.pg4_genomes and core.pg4_ani_clusters created.
 ```
 
+### DB core schema validation
+See an example html report from core schema validation.
+Location: logs/core_validation/example_report.html
+
