@@ -15,6 +15,8 @@ old/*
 
 logs/*
 !logs/.dir
-
+!logs/core_validation/
+logs/core_validation/*
+!logs/core_validation/example_report.html
 
 /database/
