@@ -38,22 +38,29 @@ gtdb_total                                  878,998
 dual_matches                                414,386
 gtdb_matched                                826,865
 gtdb_unmatched                               52,133
-exact                                       825,131
+exact                                       457,743
+dual_different_ani_clusters                       0
 dual_annotation_conflicts                   367,405
+explicit_alias                              369,122
+alias_ani_preferred                         367,388
+alias_ani_rescued_from_excluded             367,388
 matched_unique_pg4_accessions               826,865
-explicit_alias                                1,734
-gtdb_in_ani                                  26,855
-gtdb_excluded                               800,010
-gtdb_important                                   38
-gtdb_representatives                          2,593
+gtdb_in_ani                                 394,243
+gtdb_excluded                               432,622
+gtdb_important                                  721
+gtdb_representatives                         31,633
 pg4_ani_members                           1,891,267
 pg4_clusters                                 32,887
-pg4_clusters_with_gtdb                        4,735
+pg4_clusters_with_gtdb                       31,725
 pg4_clusters_without_consensus                3,285
-taxid_not_in_pg4_tax                        800,009
-taxid_mismatch                                   77
-taxid_match                                  26,779
+taxid_match                                 393,882
+taxid_mismatch                                  362
+taxid_not_in_pg4_tax                        432,621
 [INFO] Publishing two core tables in one transaction
 [OK] core.pg4_genomes and core.pg4_ani_clusters created.
 ```
+
+### DB core schema validation
+See an example html report from core schema validation.
+Location: logs/core_validation/example_report.html
 
